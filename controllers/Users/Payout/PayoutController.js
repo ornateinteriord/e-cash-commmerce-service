@@ -2,6 +2,7 @@ const PayoutModel = require("../../../models/Payout/Payout");
 const TransactionModel = require("../../../models/Transaction/Transaction");
 const MemberModel = require("../../../models/Users/Member");
 const {
+  findUplineSponsors,
   updateSponsorReferrals,
   calculateCommissions,
   processCommissions,
@@ -118,20 +119,29 @@ const triggerMLMCommissions = async (req, res) => {
     }
 
     // Calculate and process multi-level commissions (up to 10 levels based on percentage)
+    // Compute upline chain once and reuse for both commissions and 100-day Level ROI schedules
     const packageAmount = Number(newMember.package_value || newMember.spackage || 0);
-    const commissions = await calculateCommissions(actualMemberId, actualSponsorId, packageAmount > 0 ? packageAmount : null);
-    let commissionResults = [];
+    const uplineSponsors = await findUplineSponsors(actualMemberId, 10, newMember);
+    const commissions = await calculateCommissions(
+      actualMemberId,
+      actualSponsorId,
+      packageAmount > 0 ? packageAmount : null,
+      "Base",
+      uplineSponsors,
+      newMember
+    );
+
+    const [commissionResults, levelRoiSchedules] = await Promise.all([
+      commissions.length > 0 ? processCommissions(commissions) : Promise.resolve([]),
+      packageAmount > 0 ? createLevelRoiSchedules(actualMemberId, packageAmount, uplineSponsors, newMember) : Promise.resolve([])
+    ]);
+
     if (commissions.length > 0) {
-      commissionResults = await processCommissions(commissions);
       console.log(`💰 Processed ${commissionResults.length} commissions for new member ${actualMemberId}`);
     } else {
       console.log(`⚠️ No commissions generated for new member ${actualMemberId}`);
     }
-
-    // Create 50-day Level ROI schedules for eligible uplines (Levels 1 to 7 with sponsor_level >= 3)
-    let levelRoiSchedules = [];
     if (packageAmount > 0) {
-      levelRoiSchedules = await createLevelRoiSchedules(actualMemberId, packageAmount);
       console.log(`📅 Created ${levelRoiSchedules.length} 50-day Level ROI schedules for new member ${actualMemberId}`);
     }
 

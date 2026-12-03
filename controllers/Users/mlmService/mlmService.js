@@ -65,30 +65,32 @@ const getOrdinal = (number) => {
   return number + (suffixes[(value - 20) % 10] || suffixes[value] || suffixes[0]);
 };
 
-const findUplineSponsors = async (memberId, maxLevels = 20) => {
+const MEMBER_UPLINE_FIELDS = "Member_id member_id member_code Name name mobileno contactno sponsor_id Sponsor_code introducer status level direct_referrals";
+
+const findUplineSponsors = async (memberId, maxLevels = 20, preloadedMember = null) => {
   const uplineSponsors = [];
   const visited = new Set([String(memberId)]);
+  let currentMember = preloadedMember || await MemberModel.findOne({
+    $or: [
+      { Member_id: memberId },
+      { member_id: memberId },
+      { member_code: memberId },
+      { mobileno: memberId }
+    ]
+  }).select(MEMBER_UPLINE_FIELDS).lean();
+
   let currentMemberId = memberId;
   let level = 0;
 
-  while (level < maxLevels) {
-    const currentMember = await MemberModel.findOne({
-      $or: [
-        { Member_id: currentMemberId },
-        { member_id: currentMemberId },
-        { member_code: currentMemberId },
-        { mobileno: currentMemberId }
-      ]
-    });
-
-    const sponsorIdentifier = currentMember?.sponsor_id || currentMember?.Sponsor_code || currentMember?.introducer;
-    if (!currentMember || !sponsorIdentifier || String(sponsorIdentifier) === String(currentMemberId)) {
+  while (level < maxLevels && currentMember) {
+    const sponsorIdentifier = currentMember.sponsor_id || currentMember.Sponsor_code || currentMember.introducer;
+    if (!sponsorIdentifier || String(sponsorIdentifier) === String(currentMemberId)) {
       break; // No more sponsors or self-referral
     }
 
     const sponsor = await MemberModel.findOne({
       $or: [{ Member_id: sponsorIdentifier }, { member_id: sponsorIdentifier }, { member_code: sponsorIdentifier }, { mobileno: sponsorIdentifier }]
-    });
+    }).select(MEMBER_UPLINE_FIELDS).lean();
     if (!sponsor) {
       break; // Sponsor not found
     }
@@ -128,20 +130,21 @@ const findUplineSponsors = async (memberId, maxLevels = 20) => {
       direct_referrals_count: directCount
     });
 
-    // Move up the chain
-    currentMemberId = sponsor.Member_id || sponsor.member_id;
+    // Reuse already-fetched sponsor for next iteration (avoids redundant findOne)
+    currentMember = sponsor;
+    currentMemberId = sponsorActualId;
   }
 
   return uplineSponsors;
 };
 
 
-const calculateCommissions = async (newMemberId, directSponsorId, specificAmount = null, pkgType = "Base") => {
+const calculateCommissions = async (newMemberId, directSponsorId, specificAmount = null, pkgType = "Base", precomputedUplines = null, preloadedMember = null) => {
   try {
     // Find the new member
-    const newMember = await MemberModel.findOne({
+    const newMember = preloadedMember || await MemberModel.findOne({
       $or: [{ Member_id: newMemberId }, { member_id: newMemberId }]
-    });
+    }).lean();
     if (!newMember) {
       console.error(`❌ New member ${newMemberId} not found for commission calculation`);
       return [];
@@ -169,8 +172,10 @@ const calculateCommissions = async (newMemberId, directSponsorId, specificAmount
       return [];
     }
 
-    // Find all upline sponsors up to 10 levels
-    const uplineSponsors = await findUplineSponsors(newMemberId, 10);
+    // Find all upline sponsors up to 10 levels (reuse precomputed if provided)
+    const uplineSponsors = Array.isArray(precomputedUplines)
+      ? precomputedUplines
+      : await findUplineSponsors(newMemberId, 10, newMember);
 
     if (uplineSponsors.length === 0) {
       return [];
@@ -259,153 +264,154 @@ const calculateCommissions = async (newMemberId, directSponsorId, specificAmount
  * @param {Array} commissions - Array of commission objects from calculateCommissions
  * @returns {Array} Array of results with success/failure status for each commission
  */
-const processCommissions = async (commissions, session = null) => {
+const processSingleCommission = async (commission, session = null) => {
   try {
-    const results = [];
+    // Flexible sponsor lookup (supports Member_id, member_id, mobileno, member_code)
+    const sponsor = await MemberModel.findOne({
+      $or: [
+        { Member_id: commission.sponsor_id },
+        { member_id: commission.sponsor_id },
+        { mobileno: commission.sponsor_id },
+        { member_code: commission.sponsor_id }
+      ]
+    }).select("Member_id Name name mobileno level").session(session).lean();
 
-    for (const commission of commissions) {
-      try {
-        // Flexible sponsor lookup (supports Member_id, member_id, mobileno, member_code)
-        const sponsor = await MemberModel.findOne({
-          $or: [
-            { Member_id: commission.sponsor_id },
-            { member_id: commission.sponsor_id },
-            { mobileno: commission.sponsor_id },
-            { member_code: commission.sponsor_id }
-          ]
-        }).session(session);
+    if (!sponsor) {
+      return {
+        success: false,
+        level: commission.level,
+        sponsor_id: commission.sponsor_id,
+        sponsor_name: commission.sponsor_name,
+        error: `Sponsor not found (${commission.sponsor_id})`
+      };
+    }
 
-        if (!sponsor) {
-          results.push({
-            success: false,
-            level: commission.level,
-            sponsor_id: commission.sponsor_id,
-            sponsor_name: commission.sponsor_name,
-            error: `Sponsor not found (${commission.sponsor_id})`
-          });
-          continue;
-        }
+    // LEVEL 1: DIRECT COMMISSION IS ADDED DIRECTLY (NO LEVEL CHECK)
+    // LEVELS 2-10: To unlock Level N, sponsor must have level >= N
+    if (commission.level > 1) {
+      const sponsorLevel = Number(sponsor.level) || 0;
 
-        // LEVEL 1: DIRECT COMMISSION IS ADDED DIRECTLY (NO LEVEL CHECK)
-        // LEVELS 2-10: To unlock Level N, sponsor must have level >= N
-        if (commission.level > 1) {
-          // Strictly check the sponsor's LEVEL (from MemberModel.level / Dashboard Level Badge)
-          const sponsorLevel = Number(sponsor.level) || 0;
-
-          if (sponsorLevel < commission.level) {
-            results.push({
-              success: false,
-              level: commission.level,
-              sponsor_id: commission.sponsor_id,
-              sponsor_name: commission.sponsor_name,
-              error: `Sponsor is at Level ${sponsorLevel}, requires min Level >= ${commission.level} for Level ${commission.level} commission`
-            });
-            continue;
-          }
-        }
-
-        // Prevent duplicate commission for the same buyer, level and amount processed within the last 10 minutes
-        const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
-        const existingRecentTx = await TransactionModel.findOne({
-          member_id: { $in: [commission.sponsor_id, commission.Sponsor_code].filter(Boolean) },
-          level: commission.level,
-          $and: [
-            {
-              $or: [
-                { related_member_id: commission.new_member_id },
-                { description: new RegExp(`member ${commission.new_member_id}`, 'i') }
-              ]
-            },
-            { createdAt: { $gte: tenMinutesAgo } }
-          ]
-        }).session(session);
-
-        if (existingRecentTx) {
-          console.warn(`⚠️ [DUPLICATE BLOCKED] Commission already processed recently for sponsor ${commission.sponsor_id} from ${commission.new_member_id} at Level ${commission.level}. Skipping duplicate.`);
-          results.push({
-            success: false,
-            level: commission.level,
-            sponsor_id: commission.sponsor_id,
-            error: "Duplicate commission already processed recently"
-          });
-          continue;
-        }
-
-        // Generate unique payout ID
-        const payoutId = Date.now() + Math.floor(Math.random() * 1000) + commission.level + Math.floor(Math.random() * 1000);
-
-        // Create payout record
-        const payout = new PayoutModel({
-          payout_id: payoutId.toString(),
-          date: new Date().toISOString().split('T')[0],
-          memberId: commission.sponsor_id,
-          payout_type: commission.payout_type,
-          ref_no: commission.new_member_id,
-          amount: commission.amount,
-          level: commission.level,
-          sponsored_member_id: commission.new_member_id,
-          sponsor_id: commission.sponsor_id,
-          status: "Completed",
-          Name: sponsor.Name,
-          mobileno: sponsor.mobileno,
-          description: commission.description,
-          sponsor_status: commission.sponsor_status
-        });
-
-        await payout.save({ session });
-
-        // Create transaction record for wallet credit
-        const transaction = await createLevelBenefitsTransaction({
-          payout_id: payoutId.toString(),
-          memberId: commission.sponsor_id,
-          payout_type: commission.payout_type,
-          amount: commission.amount,
-          level: commission.level,
-          new_member_id: commission.new_member_id,
-          new_member_name: commission.new_member_name,
-          sponsor_name: sponsor.Name,
-          sponsor_mobileno: sponsor.mobileno
-        }, session);
-
-        // Create commission record
-        const commissionRecord = new CommissionModel({
-          commission_id: `COM-${payoutId}`,
-          beneficiary_id: commission.sponsor_id,
-          beneficiary_name: sponsor.Name || commission.sponsor_name,
-          beneficiary_type: "MEMBER",
-          source_id: commission.new_member_id,
-          source_name: commission.new_member_name,
-          source_type: "MEMBER",
-          transaction_id: transaction.transaction_id,
-          transaction_date: new Date(),
-          account_type: commission.payout_type,
-          account_type_id: "MLM_LEVEL_INCOME",
-          transaction_amount: commission.packageValue || 0,
-          commission_rate: commission.percentage || 0,
-          commission_amount: commission.amount,
-          level: commission.level,
-          status: "CREDITED",
-          credited_at: new Date()
-        });
-
-        await commissionRecord.save({ session });
-
-        results.push({
-          success: true,
-          level: commission.level,
-          amount: commission.amount
-        });
-
-      } catch (error) {
-        console.error(`❌ Error processing commission for level ${commission.level} (${commission.sponsor_id}):`, error);
-        results.push({
+      if (sponsorLevel < commission.level) {
+        return {
           success: false,
-          error: error.message
-        });
+          level: commission.level,
+          sponsor_id: commission.sponsor_id,
+          sponsor_name: commission.sponsor_name,
+          error: `Sponsor is at Level ${sponsorLevel}, requires min Level >= ${commission.level} for Level ${commission.level} commission`
+        };
       }
     }
 
-    return results;
+    // Prevent duplicate commission for the same buyer, level and amount processed within the last 10 minutes
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+    const existingRecentTx = await TransactionModel.findOne({
+      member_id: { $in: [commission.sponsor_id, commission.Sponsor_code].filter(Boolean) },
+      level: commission.level,
+      $and: [
+        {
+          $or: [
+            { related_member_id: commission.new_member_id },
+            { description: new RegExp(`member ${commission.new_member_id}`, 'i') }
+          ]
+        },
+        { createdAt: { $gte: tenMinutesAgo } }
+      ]
+    }).select("_id").session(session).lean();
+
+    if (existingRecentTx) {
+      console.warn(`⚠️ [DUPLICATE BLOCKED] Commission already processed recently for sponsor ${commission.sponsor_id} from ${commission.new_member_id} at Level ${commission.level}. Skipping duplicate.`);
+      return {
+        success: false,
+        level: commission.level,
+        sponsor_id: commission.sponsor_id,
+        error: "Duplicate commission already processed recently"
+      };
+    }
+
+    // Generate unique payout ID
+    const payoutId = Date.now() + Math.floor(Math.random() * 1000) + commission.level + Math.floor(Math.random() * 1000);
+
+    // Create payout record
+    const payout = new PayoutModel({
+      payout_id: payoutId.toString(),
+      date: new Date().toISOString().split('T')[0],
+      memberId: commission.sponsor_id,
+      payout_type: commission.payout_type,
+      ref_no: commission.new_member_id,
+      amount: commission.amount,
+      level: commission.level,
+      sponsored_member_id: commission.new_member_id,
+      sponsor_id: commission.sponsor_id,
+      status: "Completed",
+      Name: sponsor.Name || sponsor.name,
+      mobileno: sponsor.mobileno,
+      description: commission.description,
+      sponsor_status: commission.sponsor_status
+    });
+
+    const [_, transaction] = await Promise.all([
+      payout.save({ session }),
+      createLevelBenefitsTransaction({
+        payout_id: payoutId.toString(),
+        memberId: commission.sponsor_id,
+        payout_type: commission.payout_type,
+        amount: commission.amount,
+        level: commission.level,
+        new_member_id: commission.new_member_id,
+        new_member_name: commission.new_member_name,
+        sponsor_name: sponsor.Name || sponsor.name,
+        sponsor_mobileno: sponsor.mobileno
+      }, session)
+    ]);
+
+    // Create commission record
+    const commissionRecord = new CommissionModel({
+      commission_id: `COM-${payoutId}`,
+      beneficiary_id: commission.sponsor_id,
+      beneficiary_name: sponsor.Name || commission.sponsor_name,
+      beneficiary_type: "MEMBER",
+      source_id: commission.new_member_id,
+      source_name: commission.new_member_name,
+      source_type: "MEMBER",
+      transaction_id: transaction.transaction_id,
+      transaction_date: new Date(),
+      account_type: commission.payout_type,
+      account_type_id: "MLM_LEVEL_INCOME",
+      transaction_amount: commission.packageValue || 0,
+      commission_rate: commission.percentage || 0,
+      commission_amount: commission.amount,
+      level: commission.level,
+      status: "CREDITED",
+      credited_at: new Date()
+    });
+
+    await commissionRecord.save({ session });
+
+    return {
+      success: true,
+      level: commission.level,
+      amount: commission.amount
+    };
+  } catch (error) {
+    console.error(`❌ Error processing commission for level ${commission.level} (${commission.sponsor_id}):`, error);
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+};
+
+const processCommissions = async (commissions, session = null) => {
+  try {
+    if (session) {
+      const results = [];
+      for (const commission of commissions) {
+        results.push(await processSingleCommission(commission, session));
+      }
+      return results;
+    }
+
+    return await Promise.all(commissions.map((commission) => processSingleCommission(commission, null)));
 
   } catch (error) {
     console.error("❌ Error in processCommissions:", error);
@@ -846,16 +852,16 @@ const distributeROICommission = async (memberId, roiAmount, session = null, cust
  * @param {number} packageAmount - The package investment amount
  * @returns {Array} List of created schedule records
  */
-const createLevelRoiSchedules = async (newMemberId, packageAmount) => {
+const createLevelRoiSchedules = async (newMemberId, packageAmount, precomputedUplines = null, preloadedMember = null) => {
   try {
     if (!packageAmount || Number(packageAmount) <= 0) {
       console.log(`⚠️ Invalid package amount for Level ROI schedules: ${packageAmount}`);
       return [];
     }
 
-    const newMember = await MemberModel.findOne({
+    const newMember = preloadedMember || await MemberModel.findOne({
       $or: [{ Member_id: newMemberId }, { member_id: newMemberId }]
-    });
+    }).lean();
 
     if (!newMember) {
       console.error(`❌ Member ${newMemberId} not found for Level ROI schedule creation`);
@@ -868,14 +874,26 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount) => {
       return [];
     }
 
-    const uplineSponsors = await findUplineSponsors(newMemberId, 10);
+    const uplineSponsors = Array.isArray(precomputedUplines)
+      ? precomputedUplines
+      : await findUplineSponsors(newMemberId, 10, newMember);
     if (!uplineSponsors || uplineSponsors.length === 0) {
       console.log(`ℹ️ No upline sponsors found for ${newMemberId}`);
       return [];
     }
 
-    const createdSchedules = [];
+    // Fetch all existing schedules for this member in a single query
+    const existingSchedules = await LevelRoiScheduleModel.find({
+      from_member_id: newMemberId,
+      status: { $in: ["Active", "Paused", "Completed"] }
+    }).select("sponsor_id level").lean();
+    const existingKeys = new Set(existingSchedules.map(s => `${s.sponsor_id}:${s.level}`));
+
+    const schedulesToInsert = [];
     const todayStr = moment().utcOffset("+05:30").format("YYYY-MM-DD");
+    const downlineDailyRoi = Number(newMember.roi_daily_amount) > 0
+      ? Number(newMember.roi_daily_amount)
+      : Number((packageAmount * 0.005).toFixed(2));
 
     for (const upline of uplineSponsors) {
       if (upline.level > 10) continue;
@@ -888,9 +906,6 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount) => {
         continue;
       }
 
-      // User Rule (Active): 1-to-1 Level Matching for Level ROI:
-      // Level 1: Direct sponsor gets Level 1 ROI without level restriction
-      // Levels 2 to 10: To unlock Level N ROI, Sponsor must have level >= N (Level 2 requires level >= 2, Level 3 requires level >= 3, etc.)
       if (upline.level > 1 && sponsorRank < upline.level) {
         console.log(`⏭️ [100-Day Level ROI Skipped] Level ${upline.level}: ${upline.sponsor_name} (${upline.sponsor_id}) has Level ${sponsorRank} (Requires Level >= ${upline.level}).`);
         continue;
@@ -898,25 +913,11 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount) => {
       const percentage = levelRoiPercentages[upline.level] || 0;
       if (percentage <= 0) continue;
 
-      // Prevent duplicate schedule creation for the same member, sponsor, and level
-      const existingSchedule = await LevelRoiScheduleModel.findOne({
-        from_member_id: newMemberId,
-        sponsor_id: upline.sponsor_id,
-        level: upline.level,
-        status: { $in: ["Active", "Paused", "Completed"] }
-      });
-
-      if (existingSchedule) {
+      if (existingKeys.has(`${upline.sponsor_id}:${upline.level}`)) {
         console.log(`⏭️ [100-Day Level ROI Skipped] Schedule already exists for member ${newMemberId} -> sponsor ${upline.sponsor_id} at Level ${upline.level}.`);
         continue;
       }
 
-      // Downline member's daily incentive (Daily ROI): e.g. ₹500/day for ₹100,000 package
-      const downlineDailyRoi = Number(newMember.roi_daily_amount) > 0
-        ? Number(newMember.roi_daily_amount)
-        : Number((packageAmount * 0.005).toFixed(2));
-
-      // Level ROI daily amount = Percentage of Downline's Daily ROI (for 100 days)
       const dailyAmount = Number(((downlineDailyRoi * percentage) / 100).toFixed(2));
       const totalAmount = Number((dailyAmount * 100).toFixed(2));
 
@@ -924,7 +925,7 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount) => {
 
       const scheduleId = `LROI_${Date.now()}_L${upline.level}_${Math.floor(Math.random() * 1000)}`;
 
-      const schedule = new LevelRoiScheduleModel({
+      schedulesToInsert.push({
         schedule_id: scheduleId,
         sponsor_id: upline.sponsor_id,
         sponsor_name: upline.sponsor_name,
@@ -944,13 +945,13 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount) => {
         status: "Active",
         start_date: todayStr
       });
-
-      await schedule.save();
-      createdSchedules.push(schedule);
-
-      console.log(`✅ [100-Day Level ROI Registered] Level ${upline.level}: ${upline.sponsor_name} (${upline.sponsor_id}) will receive ₹${dailyAmount}/day for 100 days (Total ₹${totalAmount}, ${percentage}% of downline daily ROI ₹${downlineDailyRoi})`);
     }
 
+    if (schedulesToInsert.length === 0) {
+      return [];
+    }
+
+    const createdSchedules = await LevelRoiScheduleModel.insertMany(schedulesToInsert);
     return createdSchedules;
   } catch (error) {
     console.error("❌ Error creating 100-day Level ROI schedules:", error);

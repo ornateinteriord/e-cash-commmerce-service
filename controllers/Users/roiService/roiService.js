@@ -65,7 +65,7 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                     continue;
                 }
 
-                const targetDays = member.roi_payout_target || 400;
+                const targetDays = Math.max(Number(member.roi_payout_target) || 0, 400);
                 let currentCount = member.roi_payout_count || 0;
 
                 if (currentCount >= targetDays) {
@@ -220,7 +220,7 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                 const pkgAmount = Number(addon.amount) || 0;
                 if (pkgAmount <= 0) continue;
 
-                const targetDays = addon.roi_payout_target || 400;
+                const targetDays = Math.max(Number(addon.roi_payout_target) || 0, 400);
                 let currentCount = addon.roi_payout_count || 0;
 
                 if (currentCount >= targetDays) {

@@ -424,14 +424,6 @@ const activateMemberPackage = async (req, res) => {
           }),
           json: (data) => { mlmData = data; return data; }
         });
-
-        // 4.1 Update Sponsor Level & Continuous ROI
-        try {
-          const { checkAndUpdateSponsorLevel } = require("../roiService/sponsorLevelService");
-          await checkAndUpdateSponsorLevel(sponsorCode);
-        } catch (lvlErr) {
-          console.error("⚠️ Sponsor level promotion check failed:", lvlErr.message);
-        }
       }
 
       const commissions = mlmData?.commissions || mlmData?.data?.commissions || [];
