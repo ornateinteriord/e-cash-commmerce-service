@@ -17,6 +17,8 @@ const TransactionSchema = new mongoose.Schema(
     tw_credit: { type: String },
     tw_debit: { type: String },
     pw_credit: { type: String },
+    pw_debit: { type: String },
+    fd_debit: { type: String },
     vw_credit: { type: String },
     vw_debit: { type: String },
     status: {

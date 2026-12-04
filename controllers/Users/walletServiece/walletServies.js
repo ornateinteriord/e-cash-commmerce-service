@@ -766,8 +766,10 @@ const getWalletWithdraw = async (req, res) => {
       });
     }
 
-    const deduction = withdrawalAmount * 0.05;
-    const netAmount = withdrawalAmount - deduction;
+    // const deduction = withdrawalAmount * 0.05;
+    // const netAmount = withdrawalAmount - deduction;
+    const deduction = 0; // 5% deduction temporarily disabled
+    const netAmount = withdrawalAmount;
 
     const newTransactionId = await generateTransactionId("WTH");
 
@@ -811,7 +813,8 @@ const getWalletWithdraw = async (req, res) => {
           grossAmount: withdrawalAmount.toFixed(2),
           deduction: deduction.toFixed(2),
           netAmount: netAmount.toFixed(2),
-          deductionRate: "5%"
+          // deductionRate: "5%"
+          deductionRate: "0%"
         },
         balanceDetails: {
           previousBalance: availableBalance.toFixed(2),
@@ -833,7 +836,8 @@ const getWalletWithdraw = async (req, res) => {
         },
         status: "Pending",
         calculation: {
-          deduction: `5% of ₹${withdrawalAmount.toFixed(2)} = ₹${deduction.toFixed(2)}`,
+          // deduction: `5% of ₹${withdrawalAmount.toFixed(2)} = ₹${deduction.toFixed(2)}`,
+          deduction: `0% of ₹${withdrawalAmount.toFixed(2)} = ₹${deduction.toFixed(2)}`,
           netAmount: `₹${withdrawalAmount.toFixed(2)} - ₹${deduction.toFixed(2)} = ₹${netAmount.toFixed(2)}`,
           balanceUpdate: `₹${availableBalance.toFixed(2)} - ₹${withdrawalAmount.toFixed(2)} = ₹${newAvailableBalance.toFixed(2)}`
         },
@@ -1625,8 +1629,10 @@ const vendorWalletWithdraw = async (req, res) => {
       });
     }
 
-    const deduction = withdrawalAmount * 0.05;
-    const netAmount = withdrawalAmount - deduction;
+    // const deduction = withdrawalAmount * 0.05;
+    // const netAmount = withdrawalAmount - deduction;
+    const deduction = 0; // 5% deduction temporarily disabled
+    const netAmount = withdrawalAmount;
 
     const newTransactionId = await generateTransactionId("V_WTH");
 
@@ -1665,7 +1671,8 @@ const vendorWalletWithdraw = async (req, res) => {
           grossAmount: withdrawalAmount.toFixed(2),
           deduction: deduction.toFixed(2),
           netAmount: netAmount.toFixed(2),
-          deductionRate: "5%"
+          // deductionRate: "5%"
+          deductionRate: "0%"
         },
         balanceDetails: {
           previousBalance: currentBalance.toFixed(2),
@@ -2151,8 +2158,10 @@ const earningWalletWithdraw = async (req, res) => {
       });
     }
 
-    const deduction = withdrawalAmount * 0.05;
-    const netAmount = withdrawalAmount - deduction;
+    // const deduction = withdrawalAmount * 0.05;
+    // const netAmount = withdrawalAmount - deduction;
+    const deduction = 0; // 5% deduction temporarily disabled
+    const netAmount = withdrawalAmount;
 
     const newTransactionId = await generateTransactionId("EW_WTH");
 
@@ -2190,7 +2199,8 @@ const earningWalletWithdraw = async (req, res) => {
           grossAmount: withdrawalAmount.toFixed(2),
           deduction: deduction.toFixed(2),
           netAmount: netAmount.toFixed(2),
-          deductionRate: "5%"
+          // deductionRate: "5%"
+          deductionRate: "0%"
         },
         balanceDetails: {
           previousBalance: currentBalance.toFixed(2),
@@ -2510,8 +2520,10 @@ const productLevelWalletWithdraw = async (req, res) => {
       });
     }
 
-    const deduction = withdrawalAmount * 0.05;
-    const netAmount = withdrawalAmount - deduction;
+    // const deduction = withdrawalAmount * 0.05;
+    // const netAmount = withdrawalAmount - deduction;
+    const deduction = 0; // 5% deduction temporarily disabled
+    const netAmount = withdrawalAmount;
 
     const newTransactionId = await generateTransactionId("PL_WTH");
 
@@ -2544,7 +2556,8 @@ const productLevelWalletWithdraw = async (req, res) => {
           grossAmount: withdrawalAmount.toFixed(2),
           deduction: deduction.toFixed(2),
           netAmount: netAmount.toFixed(2),
-          deductionRate: "5%"
+          // deductionRate: "5%"
+          deductionRate: "0%"
         },
         balanceDetails: {
           previousBalance: currentBalance.toFixed(2),

@@ -7,6 +7,7 @@ const { getDailyPayout,   getRewardLoansByStatus, processRewardLoan, triggerDail
 const { processAutoUpgrades } = require("../controllers/Packages/autoUpgradeService");
 const { getCustomerTokens, updateCustomerStatus } = require("../controllers/Admin/CustomerToken/customerTokenController");
 const { getVendorUplines, getCustomerUplines, getVendorTokenContributors, getCustomerTokenContributors } = require("../controllers/Admin/Upline/uplineController");
+const { createCombinedPayout, processCombinedPayout, getCombinedPayouts } = require("../controllers/Admin/Payout/combinedPayoutController");
 
 // NIDHI ADMIN CONTROLLERS
 const { createMember, getMembers: getNidhiMembers, updateMember: updateNidhiMember, getMemberById: getNidhiMemberById, setIntroducerHierarchy } = require("../controllers/Admin/Member/index");
@@ -51,6 +52,11 @@ router.get('/roi-summary', Authenticated, authorizeRoles("ADMIN"), getROISummary
 router.get('/roi-benefits', Authenticated, authorizeRoles("ADMIN"), getROIBenefits);
 router.get('/level-roi-schedules', Authenticated, authorizeRoles("ADMIN"), getLevelRoiSchedules);
 router.get('/level-roi-schedules/:member_id', Authenticated, authorizeRoles("ADMIN"), getLevelRoiSchedules);
+
+// Multi-wallet combined payout routes
+router.get('/payouts/combined', Authenticated, authorizeRoles("ADMIN"), getCombinedPayouts);
+router.post('/payouts/combined', Authenticated, authorizeRoles("ADMIN"), createCombinedPayout);
+router.post('/payouts/combined/:batchId/process', Authenticated, authorizeRoles("ADMIN"), processCombinedPayout);
 
 
 

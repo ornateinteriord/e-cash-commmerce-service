@@ -25,7 +25,7 @@ const getPendingTransactions = async (req, res) => {
       pendingTransactions.map(async (txn) => {
         const member = await MemberModel.findOne(
           { $or: [{ Member_id: txn.member_id }, { member_id: txn.member_id }] },
-          { mobileno: 1, contactno: 1, ifsc_code: 1, account_number: 1, _id: 0 }
+          { Name: 1, name: 1, member_code: 1, mobileno: 1, contactno: 1, ifsc_code: 1, account_number: 1, _id: 0 }
         );
         return {
           ...txn.toObject(),
@@ -63,6 +63,13 @@ const approveWithdrawal = async (req, res) => {
         success: false,
         message: "Pending withdrawal not found"
       });
+    }
+
+    // 5% deduction temporarily disabled: pay full requested amount without deduction
+    const grossAmount = parseFloat(transaction.vw_debit) || parseFloat(transaction.ew_debit) || parseFloat(transaction.gross_amount) || 0;
+    transaction.deduction = "0.00";
+    if (grossAmount > 0) {
+      transaction.net_amount = grossAmount.toFixed(2);
     }
 
     // Update transaction status to Completed
