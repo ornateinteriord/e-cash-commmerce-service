@@ -18,4 +18,6 @@ const AddOnPackageSchema = new mongoose.Schema({
   admin_id: { type: String }
 }, { timestamps: true, collection: "add_on_package_tbl" });
 
+AddOnPackageSchema.index({ member_id: 1, roi_status: 1 });
+
 module.exports = mongoose.model("AddOnPackage", AddOnPackageSchema);

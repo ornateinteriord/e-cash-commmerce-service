@@ -126,6 +126,17 @@ const MemberSchema = new mongoose.Schema(
   { timestamps: true, collection: "vendor_tbl" }
 );
 
+// Indexes for $or member lookups, sponsor hierarchy counts, and admin listings
+MemberSchema.index({ member_id: 1 });
+MemberSchema.index({ member_code: 1 });
+MemberSchema.index({ mobileno: 1 });
+MemberSchema.index({ sponsor_id: 1 });
+MemberSchema.index({ Sponsor_code: 1 });
+MemberSchema.index({ introducer: 1 });
+MemberSchema.index({ introducer_hierarchy: 1 });
+MemberSchema.index({ status: 1, createdAt: -1 });
+MemberSchema.index({ status: 1, roi_status: 1 });
+
 const VendorModel = mongoose.models.vendor_tbl || mongoose.model("vendor_tbl", MemberSchema);
 VendorModel.MemberModel = VendorModel;
 VendorModel.VendorModel = VendorModel;

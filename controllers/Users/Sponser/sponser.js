@@ -16,7 +16,7 @@ const getSponsers = async (req, res) => {
 
     const parentUser = await MemberModel.findOne({
       $or: [{ Member_id: { $in: possibleIds } }, { member_id: { $in: possibleIds } }]
-    });
+    }).lean();
 
     if (!parentUser) {
       return res.status(404).json({ success: false, message: "Parent user not found" });
@@ -73,7 +73,7 @@ const getSponsers = async (req, res) => {
           profile_image: 1, member_image: 1,
           mobileno: 1, contactno: 1
         }
-      );
+      ).lean();
     }
 
 res.json({ success: true, parentUser, sponsoredUsers, actualSponsor });

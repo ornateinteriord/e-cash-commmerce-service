@@ -62,6 +62,9 @@ const getMemberDetails = async (req, res) => {
             from: "add_on_package_tbl",
             localField: "Member_id",
             foreignField: "member_id",
+            pipeline: [
+              { $project: { package_id: 1, amount: 1, _id: 0 } }
+            ],
             as: "addons"
           }
         },
@@ -75,6 +78,11 @@ const getMemberDetails = async (req, res) => {
               ]
             },
             level: { $ifNull: ["$level", 0] }
+          }
+        },
+        {
+          $project: {
+            password: 0
           }
         },
         {
@@ -99,24 +107,34 @@ const getMemberDetails = async (req, res) => {
       foundUser.member_code
     ].filter(Boolean);
 
-    const directDbCount = await MemberModel.countDocuments({
-      $or: [
-        { introducer: { $in: possibleSponsorIds } },
-        { sponsor_id: { $in: possibleSponsorIds } },
-        { Sponsor_code: { $in: possibleSponsorIds } }
-      ]
-    });
+    const memberIdVal = foundUser.Member_id || foundUser.member_id;
+    const hasPrimaryInvestment = (Number(foundUser.package_value) || 0) > 0;
+
+    // Run independent counts and package/transaction lookups in parallel
+    const [directDbCount, totalTeamCount, addonPackages, completedTxs] = await Promise.all([
+      MemberModel.countDocuments({
+        $or: [
+          { introducer: { $in: possibleSponsorIds } },
+          { sponsor_id: { $in: possibleSponsorIds } },
+          { Sponsor_code: { $in: possibleSponsorIds } }
+        ]
+      }),
+      MemberModel.countDocuments({
+        $or: [
+          { introducer_hierarchy: { $in: possibleSponsorIds } },
+          { referral_path: { $regex: foundUser.Member_id || foundUser.member_id, $options: 'i' } }
+        ]
+      }),
+      AddOnPackageModel.find({ member_id: memberIdVal, request_id: { $ne: 'PRIMARY' } })
+        .select("amount")
+        .lean(),
+      TransactionModel.find({ member_id: memberIdVal, status: "Completed" })
+        .select("transaction_type description benefit_type ew_credit uw_credit fd_credit pw_credit tw_credit gross_amount net_amount")
+        .lean()
+    ]);
 
     const directArrayCount = Array.isArray(foundUser.direct_referrals) ? foundUser.direct_referrals.length : 0;
     const directCount = Math.max(directDbCount, directArrayCount);
-
-    const totalTeamCount = await MemberModel.countDocuments({
-      $or: [
-        { introducer_hierarchy: { $in: possibleSponsorIds } },
-        { referral_path: { $regex: foundUser.Member_id || foundUser.member_id, $options: 'i' } }
-      ]
-    });
-
     const indirectCount = Math.max(0, totalTeamCount - directCount);
 
     // Calculate level: strictly equals the number of direct referrals (up to 20)
@@ -169,18 +187,12 @@ const getMemberDetails = async (req, res) => {
     const memberCodeFormatted = foundUser.member_code || '562010';
 
     // Compute investment status
-    const memberIdVal = foundUser.Member_id || foundUser.member_id;
-    const addonPackages = await AddOnPackageModel.find({ member_id: memberIdVal, request_id: { $ne: 'PRIMARY' } });
     const totalAddonAmount = addonPackages.reduce((acc, pkg) => acc + (pkg.amount || 0), 0);
     const totalPackages = (Number(foundUser.package_value) || 0) + totalAddonAmount;
-    const hasInvestment = totalPackages > 0;
+    const hasInvestment = hasPrimaryInvestment || totalPackages > 0;
 
     let totalEarnings = 0;
     if (hasInvestment) {
-      const completedTxs = await TransactionModel.find({
-        member_id: memberIdVal,
-        status: "Completed"
-      });
       const levelBenefits = completedTxs.filter(tx => {
         const txType = tx.transaction_type?.toLowerCase() || "";
         const desc = tx.description?.toLowerCase() || "";

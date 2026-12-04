@@ -71,18 +71,28 @@ const checkAndUpdateSponsorLevel = async (sponsorIdentifier) => {
         { Sponsor_code: { $in: sponsorIds } },
         { sponsor_id: { $in: sponsorIds } }
       ]
-    });
+    }).select("Member_id package_value").lean();
 
-    // 3. Sum total investment of all direct referrals
+    // 3. Batch-fetch add-on packages for all direct referrals in 1 query (eliminates N+1)
+    const directMemberIds = directReferrals.map(r => r.Member_id).filter(Boolean);
+    const allRefAddons = directMemberIds.length
+      ? await AddOnPackageModel.find({
+          member_id: { $in: directMemberIds },
+          roi_status: { $ne: "Rejected" },
+          request_id: { $ne: "PRIMARY" }
+        }).select("member_id amount").lean()
+      : [];
+
+    const addonSumByMember = new Map();
+    for (const a of allRefAddons) {
+      const mId = a.member_id;
+      addonSumByMember.set(mId, (addonSumByMember.get(mId) || 0) + (Number(a.amount) || 0));
+    }
+
     let totalDirectInvestment = 0;
     for (const ref of directReferrals) {
       const refPkg = Number(ref.package_value) || 0;
-      const refAddons = await AddOnPackageModel.find({
-        member_id: ref.Member_id,
-        roi_status: { $ne: "Rejected" },
-        request_id: { $ne: "PRIMARY" }
-      });
-      const refAddonTotal = refAddons.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
+      const refAddonTotal = addonSumByMember.get(ref.Member_id) || 0;
       totalDirectInvestment += (refPkg + refAddonTotal);
     }
 

@@ -408,32 +408,31 @@ const getROISummary = async (req, res) => {
   try {
     const todayStr = new Date().toISOString().split('T')[0];
 
-    // 1. Total ROI Distributed
-    const totalROIResult = await TransactionModel.aggregate([
-      { $match: { transaction_type: "ROI Payout", status: "Completed" } },
-      { $group: { _id: null, total: { $sum: { $toDouble: "$ew_credit" } } } }
+    // Execute ROI summary aggregations & contract count in parallel
+    const [totalROIResult, todaysPayoutsResult, activeContractsCount] = await Promise.all([
+      TransactionModel.aggregate([
+        { $match: { transaction_type: "ROI Payout", status: "Completed" } },
+        { $group: { _id: null, total: { $sum: { $toDouble: "$ew_credit" } } } }
+      ]),
+      TransactionModel.aggregate([
+        {
+          $match: {
+            transaction_type: "ROI Payout",
+            status: "Completed",
+            transaction_date: todayStr
+          }
+        },
+        { $group: { _id: null, total: { $sum: { $toDouble: "$ew_credit" } }, count: { $sum: 1 } } }
+      ]),
+      MemberModel.countDocuments({
+        status: "active",
+        roi_status: "Active"
+      })
     ]);
-    const totalROIDistributed = totalROIResult[0]?.total || 0;
 
-    // 2. Today's Payouts
-    const todaysPayoutsResult = await TransactionModel.aggregate([
-      {
-        $match: {
-          transaction_type: "ROI Payout",
-          status: "Completed",
-          transaction_date: todayStr
-        }
-      },
-      { $group: { _id: null, total: { $sum: { $toDouble: "$ew_credit" } }, count: { $sum: 1 } } }
-    ]);
+    const totalROIDistributed = totalROIResult[0]?.total || 0;
     const todaysTotal = todaysPayoutsResult[0]?.total || 0;
     const todaysCount = todaysPayoutsResult[0]?.count || 0;
-
-    // 3. Active ROI Contracts
-    const activeContractsCount = await MemberModel.countDocuments({
-      status: "active",
-      roi_status: "Active"
-    });
 
     return res.status(200).json({
       success: true,
@@ -492,7 +491,7 @@ const getLevelRoiSchedules = async (req, res) => {
       query.sponsor_id = member_id;
     }
 
-    const schedules = await LevelRoiScheduleModel.find(query).sort({ createdAt: -1 });
+    const schedules = await LevelRoiScheduleModel.find(query).sort({ createdAt: -1 }).lean();
 
     return res.status(200).json({
       success: true,

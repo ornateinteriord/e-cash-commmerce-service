@@ -1,6 +1,7 @@
 // ====================== Imports ======================
 const express = require("express");
 const http = require("http");
+const zlib = require("zlib");
 const { Server } = require("socket.io");
 const cors = require("cors");
 require("dotenv").config();
@@ -203,6 +204,37 @@ app.use("/webhook/cashfree", express.raw({ type: "*/*" }));
 // ======================================================
 app.use(express.json({ limit: "5mb" }));
 app.use(express.urlencoded({ extended: true, limit: "5mb" }));
+
+// Lightweight gzip response compression for JSON/text payloads (> 1KB)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  if (!/\bgzip\b/i.test(acceptEncoding)) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    if (res.headersSent || res.getHeader("Content-Encoding") || body === undefined) {
+      return origJson(body);
+    }
+    const jsonStr = JSON.stringify(body);
+    if (typeof jsonStr !== "string") {
+      return origJson(body);
+    }
+    const payload = Buffer.from(jsonStr);
+    if (payload.length < 1024) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      return res.send(payload);
+    }
+    return zlib.gzip(payload, (err, compressed) => {
+      if (err) return origJson(body);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.setHeader("Content-Length", compressed.length);
+      return res.end(compressed);
+    });
+  };
+  return next();
+});
 
 // ======================================================
 // 💳 CASHFREE WEBHOOK ROUTE (must come AFTER raw body)

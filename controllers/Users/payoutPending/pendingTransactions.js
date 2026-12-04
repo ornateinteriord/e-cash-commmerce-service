@@ -7,9 +7,21 @@ const MemberModel = require("../../../models/Users/Member");
 // @access  Private/Admin
 const getPendingTransactions = async (req, res) => {
   try {
-    // Step 1: Get all pending transactions
+    // Step 1: Build indexed filter (optionally narrowed to withdrawal requests via ?type=withdrawal)
     const { status } = req.params;
-    const pendingTransactions = await TransactionModel.find({ status });
+    const { type } = req.query || {};
+    const query = { status };
+
+    if (String(type || "").toLowerCase() === "withdrawal") {
+      query.$or = [
+        { transaction_type: { $regex: /withdrawal/i } },
+        { description: { $regex: /withdrawal/i } },
+      ];
+    }
+
+    const pendingTransactions = await TransactionModel.find(query)
+      .sort({ createdAt: -1, transaction_date: -1 })
+      .lean();
 
     if (!pendingTransactions.length) {
       return res.json({
@@ -20,19 +32,48 @@ const getPendingTransactions = async (req, res) => {
       });
     }
 
-    // Step 2: For each transaction, get member details
-    const transactionsWithMember = await Promise.all(
-      pendingTransactions.map(async (txn) => {
-        const member = await MemberModel.findOne(
-          { $or: [{ Member_id: txn.member_id }, { member_id: txn.member_id }] },
-          { Name: 1, name: 1, member_code: 1, mobileno: 1, contactno: 1, ifsc_code: 1, account_number: 1, _id: 0 }
-        );
-        return {
-          ...txn.toObject(),
-          memberDetails: member || {},
-        };
-      })
-    );
+    // Step 2: Batch-fetch all unique member records in a single $in query (eliminates N+1)
+    const uniqueMemberIds = [
+      ...new Set(
+        pendingTransactions
+          .map((txn) => (txn.member_id ? String(txn.member_id).trim() : ""))
+          .filter(Boolean)
+      ),
+    ];
+
+    const members = uniqueMemberIds.length
+      ? await MemberModel.find(
+          {
+            $or: [
+              { Member_id: { $in: uniqueMemberIds } },
+              { member_id: { $in: uniqueMemberIds } },
+            ],
+          },
+          {
+            Member_id: 1,
+            member_id: 1,
+            Name: 1,
+            name: 1,
+            member_code: 1,
+            mobileno: 1,
+            contactno: 1,
+            ifsc_code: 1,
+            account_number: 1,
+            _id: 0,
+          }
+        ).lean()
+      : [];
+
+    const memberMap = new Map();
+    for (const m of members) {
+      if (m.Member_id) memberMap.set(String(m.Member_id).trim(), m);
+      if (m.member_id) memberMap.set(String(m.member_id).trim(), m);
+    }
+
+    const transactionsWithMember = pendingTransactions.map((txn) => ({
+      ...txn,
+      memberDetails: memberMap.get(String(txn.member_id || "").trim()) || {},
+    }));
 
     // Step 3: Send response
     res.json({

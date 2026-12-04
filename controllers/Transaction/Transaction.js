@@ -66,87 +66,6 @@ const getTransactionDetails = async (req, res) => {
       }
     }
 
-    const transactions = await TransactionModel.aggregate([
-      { $match: query },
-      {
-        $addFields: {
-          extracted_related_id: {
-            $cond: {
-              if: { $and: [
-                { $ne: ["$description", null] },
-                { $regexMatch: { input: { $ifNull: ["$description", ""] }, regex: /from U\w+/i } }
-              ]},
-              then: {
-                $trim: { input: { $arrayElemAt: [{ $split: ["$description", "from "] }, 1] } }
-              },
-              else: "$related_member_id"
-            }
-          }
-        }
-      },
-      {
-        $lookup: {
-          from: "vendor_tbl",
-          localField: "extracted_related_id",
-          foreignField: "Member_id",
-          as: "related_member"
-        }
-      },
-      {
-        $lookup: {
-          from: "vendor_tbl",
-          localField: "member_id",
-          foreignField: "Member_id",
-          as: "sponsor_member"
-        }
-      },
-      {
-        $addFields: {
-          member_code: {
-            $ifNull: [
-              "$member_code",
-              { $arrayElemAt: ["$sponsor_member.member_code", 0] },
-              "$member_id"
-            ]
-          },
-          related_member_name: {
-            $ifNull: [
-              "$related_member_name",
-              { $arrayElemAt: ["$related_member.Name", 0] }
-            ]
-          },
-          related_member_code: {
-            $ifNull: [
-              "$related_member_code",
-              { $arrayElemAt: ["$related_member.member_code", 0] }
-            ]
-          },
-          related_member_id: {
-            $ifNull: [
-              "$related_member_id",
-              "$extracted_related_id"
-            ]
-          }
-        }
-      },
-      {
-        $project: {
-          sponsor_member: 0,
-          related_member: 0,
-          extracted_related_id: 0
-        }
-      },
-      { $sort: { createdAt: -1, transaction_date: -1 } } // Sort by date descending
-    ]);
-
-    if (!transactions.length) {
-      return res.status(200).json({ 
-        success: true, 
-        message: `No ${status && status !== 'all' ? status + ' ' : ''}transactions found`,
-        data: []
-      });
-    }
-
     // Check if today is Saturday
     const today = new Date();
     const dayOfWeek = true; 
@@ -158,14 +77,103 @@ const getTransactionDetails = async (req, res) => {
     const todayEnd = new Date(today);
     todayEnd.setHours(23, 59, 59, 999);
 
-    const existingRepaymentToday = await TransactionModel.findOne({
-      member_id: loggedInMemberId,
-      transaction_type: 'Loan Repayment',
-      createdAt: {
-        $gte: todayStart,
-        $lte: todayEnd
-      }
-    });
+    const [transactions, existingRepaymentToday] = await Promise.all([
+      TransactionModel.aggregate([
+        { $match: query },
+        {
+          $addFields: {
+            extracted_related_id: {
+              $cond: {
+                if: { $and: [
+                  { $ne: ["$description", null] },
+                  { $regexMatch: { input: { $ifNull: ["$description", ""] }, regex: /from U\w+/i } }
+                ]},
+                then: {
+                  $trim: { input: { $arrayElemAt: [{ $split: ["$description", "from "] }, 1] } }
+                },
+                else: "$related_member_id"
+              }
+            }
+          }
+        },
+        {
+          $lookup: {
+            from: "vendor_tbl",
+            localField: "extracted_related_id",
+            foreignField: "Member_id",
+            as: "related_member"
+          }
+        },
+        {
+          $lookup: {
+            from: "vendor_tbl",
+            localField: "member_id",
+            foreignField: "Member_id",
+            as: "sponsor_member"
+          }
+        },
+        {
+          $addFields: {
+            Name: {
+              $ifNull: [
+                "$Name",
+                { $arrayElemAt: ["$sponsor_member.Name", 0] },
+                { $arrayElemAt: ["$sponsor_member.name", 0] }
+              ]
+            },
+            member_code: {
+              $ifNull: [
+                "$member_code",
+                { $arrayElemAt: ["$sponsor_member.member_code", 0] },
+                "$member_id"
+              ]
+            },
+            related_member_name: {
+              $ifNull: [
+                "$related_member_name",
+                { $arrayElemAt: ["$related_member.Name", 0] }
+              ]
+            },
+            related_member_code: {
+              $ifNull: [
+                "$related_member_code",
+                { $arrayElemAt: ["$related_member.member_code", 0] }
+              ]
+            },
+            related_member_id: {
+              $ifNull: [
+                "$related_member_id",
+                "$extracted_related_id"
+              ]
+            }
+          }
+        },
+        {
+          $project: {
+            sponsor_member: 0,
+            related_member: 0,
+            extracted_related_id: 0
+          }
+        },
+        { $sort: { createdAt: -1, transaction_date: -1 } } // Sort by date descending
+      ]),
+      TransactionModel.findOne({
+        member_id: loggedInMemberId,
+        transaction_type: 'Loan Repayment',
+        createdAt: {
+          $gte: todayStart,
+          $lte: todayEnd
+        }
+      }).select("_id").lean()
+    ]);
+
+    if (!transactions.length) {
+      return res.status(200).json({ 
+        success: true, 
+        message: `No ${status && status !== 'all' ? status + ' ' : ''}transactions found`,
+        data: []
+      });
+    }
 
     // Repay is enabled only on Saturday AND if no repayment was made today
     const isRepayEnabled = isSaturday && !existingRepaymentToday;
@@ -175,25 +183,66 @@ const getTransactionDetails = async (req, res) => {
     const currentDayName = dayNames[dayOfWeek];
     const enabledDays = "Saturday";
 
-    // Mask & sanitize descriptions: replace phone number of vendors with member_code, and "Member" -> "Vendor"
-    const allMembers = await MemberModel.find({}).select('Member_id member_code mobileno').lean();
+    // Mask & sanitize descriptions: query ONLY referenced members/phones instead of scanning full vendor_tbl
     const codeLookup = {
       '9004478100': '564080',
       '9740406962': '566962'
     };
-    for (const m of allMembers) {
-      const code = m.member_code || m.Member_code;
-      if (code) {
-        if (m.Member_id) codeLookup[String(m.Member_id).trim()] = String(code).trim();
-        if (m.mobileno) codeLookup[String(m.mobileno).trim()] = String(code).trim();
+    const lookupIds = new Set();
+    const lookupPhones = new Set();
+    const phoneRegex = /\b([6-9]\d{9})\b/g;
+    const idRegex = /\b((?:BMS|U)[A-Za-z0-9_-]+)\b/gi;
+
+    for (const tx of transactions) {
+      const relId = tx?.related_member_id ? String(tx.related_member_id).trim() : "";
+      if (relId) {
+        if (/^[6-9]\d{9}$/.test(relId)) lookupPhones.add(relId);
+        else lookupIds.add(relId);
+      }
+      const desc = String(tx?.description || "");
+      if (desc) {
+        let match;
+        while ((match = phoneRegex.exec(desc)) !== null) {
+          lookupPhones.add(match[1]);
+        }
+        phoneRegex.lastIndex = 0;
+        while ((match = idRegex.exec(desc)) !== null) {
+          lookupIds.add(match[1]);
+        }
+        idRegex.lastIndex = 0;
       }
     }
 
+    if (lookupIds.size > 0 || lookupPhones.size > 0) {
+      const orClauses = [];
+      if (lookupIds.size > 0) {
+        const idArr = Array.from(lookupIds);
+        orClauses.push({ Member_id: { $in: idArr } }, { member_id: { $in: idArr } });
+      }
+      if (lookupPhones.size > 0) {
+        orClauses.push({ mobileno: { $in: Array.from(lookupPhones) } });
+      }
+      const referencedMembers = await MemberModel.find({ $or: orClauses })
+        .select('Member_id member_id member_code mobileno')
+        .lean();
+
+      for (const m of referencedMembers) {
+        const code = m.member_code || m.Member_code;
+        if (code) {
+          const cleanCode = String(code).trim();
+          if (m.Member_id) codeLookup[String(m.Member_id).trim()] = cleanCode;
+          if (m.member_id) codeLookup[String(m.member_id).trim()] = cleanCode;
+          if (m.mobileno) codeLookup[String(m.mobileno).trim()] = cleanCode;
+        }
+      }
+    }
+
+    const lookupEntries = Object.entries(codeLookup);
     const sanitizedTransactions = transactions.map(tx => {
       let desc = tx.description || "";
-      for (const [phone, code] of Object.entries(codeLookup)) {
-        if (desc.includes(phone)) {
-          desc = desc.split(phone).join(code);
+      for (const [key, code] of lookupEntries) {
+        if (desc.includes(key)) {
+          desc = desc.split(key).join(code);
         }
       }
       desc = desc.replace(/\bMember\b/g, 'Vendor').replace(/\bmember\b/g, 'vendor');

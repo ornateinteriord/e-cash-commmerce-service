@@ -33,7 +33,7 @@ const getMultiLevelSponsorship = async (req, res) => {
   { sponsor_id: { $in: currentLevelMemberIds } },
   { introducer: { $in: currentLevelMemberIds } }
 ]
-      });
+      }).select("Member_id member_id status").lean();
 
 if (nextLevelMembers.length === 0) break;
 

@@ -78,5 +78,12 @@ const TransactionSchema = new mongoose.Schema(
   { timestamps: true, collection: "transaction_tbl" }
 );
 
+// Query-driven indexes for payout tables, wallet overviews, and member histories
+TransactionSchema.index({ status: 1, createdAt: -1 });
+TransactionSchema.index({ status: 1, transaction_type: 1, createdAt: -1 });
+TransactionSchema.index({ member_id: 1, status: 1, createdAt: -1 });
+TransactionSchema.index({ member_id: 1, transaction_type: 1, status: 1 });
+TransactionSchema.index({ transaction_id: 1 });
+
 const TransactionModel = mongoose.model("transaction_tbl", TransactionSchema);
 module.exports = TransactionModel;

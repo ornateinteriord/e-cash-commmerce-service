@@ -159,7 +159,32 @@ const requestAddOn = async (req, res) => {
 // Admin gets list of ALL requests 
 const getAllRequests = async (req, res) => {
   try {
-    const requests = await AddOnRequestModel.find().sort({ createdAt: -1 });
+    const rawRequests = await AddOnRequestModel.find().sort({ createdAt: -1 }).lean();
+    const memberIds = [
+      ...new Set(rawRequests.map((r) => (r.member_id ? String(r.member_id).trim() : "")).filter(Boolean)),
+    ];
+    const members = memberIds.length
+      ? await MemberModel.find(
+          { $or: [{ Member_id: { $in: memberIds } }, { member_id: { $in: memberIds } }] },
+          { Member_id: 1, member_id: 1, Name: 1, name: 1, member_code: 1, _id: 0 }
+        ).lean()
+      : [];
+
+    const memberMap = new Map();
+    for (const m of members) {
+      if (m.Member_id) memberMap.set(String(m.Member_id).trim(), m);
+      if (m.member_id) memberMap.set(String(m.member_id).trim(), m);
+    }
+
+    const requests = rawRequests.map((r) => {
+      const m = memberMap.get(String(r.member_id || "").trim());
+      return {
+        ...r,
+        member_name: m?.Name || m?.name || "",
+        member_code: m?.member_code || "",
+      };
+    });
+
     res.status(200).json({ success: true, requests });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

@@ -43,6 +43,9 @@ const CombinedPayoutSchema = new mongoose.Schema(
   { timestamps: true, collection: "combined_payouts" }
 );
 
+CombinedPayoutSchema.index({ status: 1, createdAt: -1 });
+CombinedPayoutSchema.index({ member_id: 1, createdAt: -1 });
+
 const CombinedPayoutModel =
   mongoose.models.combined_payouts || mongoose.model("combined_payouts", CombinedPayoutSchema);
 

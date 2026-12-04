@@ -103,6 +103,9 @@ commissionSchema.index({ beneficiary_id: 1, status: 1 });
 commissionSchema.index({ source_id: 1, transaction_date: -1 });
 commissionSchema.index({ transaction_id: 1 });
 commissionSchema.index({ createdAt: -1 });
+commissionSchema.index({ member_id: 1 }, { sparse: true });
+commissionSchema.index({ userId: 1 }, { sparse: true });
+commissionSchema.index({ user_id: 1 }, { sparse: true });
 
 const CommissionModel = mongoose.model("Commission", commissionSchema);
 module.exports = CommissionModel;
