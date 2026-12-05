@@ -12,6 +12,7 @@ const {
   createLevelRoiSchedules
 } = require("../mlmService/mlmService");
 const { processDailyROI } = require("../roiService/roiService");
+const { sanitizeTxList } = require("../../../utils/sanitizeTransactions");
 
 // Reusable function to update referral hierarchy when a member becomes active
 const updateReferralHierarchy = async (newMemberId, sponsorId) => {
@@ -288,13 +289,15 @@ const getDailyPayout = async (req, res) => {
     }
 
     // Filter for Daily Incentive and Single Level / Line Income payouts
-    const transactions = await TransactionModel.find({
+    const rawTransactions = await TransactionModel.find({
       ...query,
       $or: [
         { transaction_type: { $in: ["Daily Incentive", "Single Level Income", "Single Leg Income", "Single Line Income", "ROI Payout", "Level Daily ROI"] } },
         { description: { $regex: /daily incentive|level daily roi/i } }
       ]
-    }).sort({ transaction_date: -1, createdAt: -1 });
+    }).sort({ transaction_date: -1, createdAt: -1 }).lean();
+
+    const transactions = await sanitizeTxList(rawTransactions);
 
     return res.status(200).json({
       success: true,
@@ -356,39 +359,13 @@ const getROIBenefits = async (req, res) => {
       query = { member_id: member_id };
     }
 
-    // Filter strictly for ROI Level Benefits / Level Daily ROI with related member name population
-    const transactions = await TransactionModel.aggregate([
-      {
-        $match: {
-          ...query,
-          transaction_type: { $in: ["ROI Level Benefit", "Level Daily ROI"] },
-        }
-      },
-      {
-        $lookup: {
-          from: "vendor_tbl",
-          localField: "related_member_id",
-          foreignField: "Member_id",
-          as: "related_member"
-        }
-      },
-      {
-        $addFields: {
-          related_member_name: {
-            $ifNull: [
-              "$related_member_name",
-              { $arrayElemAt: ["$related_member.Name", 0] }
-            ]
-          }
-        }
-      },
-      {
-        $project: {
-          related_member: 0
-        }
-      },
-      { $sort: { transaction_date: -1, createdAt: -1 } }
-    ]);
+    // Filter strictly for ROI Level Benefits / Level Daily ROI with related member name & code population
+    const rawTransactions = await TransactionModel.find({
+      ...query,
+      transaction_type: { $in: ["ROI Level Benefit", "Level Daily ROI"] },
+    }).sort({ transaction_date: -1, createdAt: -1 }).lean();
+
+    const transactions = await sanitizeTxList(rawTransactions);
 
     return res.status(200).json({
       success: true,
@@ -492,6 +469,32 @@ const getLevelRoiSchedules = async (req, res) => {
     }
 
     const schedules = await LevelRoiScheduleModel.find(query).sort({ createdAt: -1 }).lean();
+
+    const missingIds = [...new Set(
+      schedules
+        .filter((s) => !s.from_member_code || !s.from_member_name)
+        .map((s) => s.from_member_id)
+        .filter(Boolean)
+    )];
+    if (missingIds.length > 0) {
+      const members = await MemberModel.find({
+        $or: [{ Member_id: { $in: missingIds } }, { member_id: { $in: missingIds } }, { member_code: { $in: missingIds } }]
+      }).select("Member_id member_id member_code Name name").lean();
+      const memberMap = {};
+      for (const m of members) {
+        const info = { name: m.Name || m.name || "", code: m.member_code || m.Member_id || m.member_id || "" };
+        if (m.Member_id) memberMap[m.Member_id] = info;
+        if (m.member_id) memberMap[m.member_id] = info;
+        if (m.member_code) memberMap[m.member_code] = info;
+      }
+      for (const s of schedules) {
+        const info = memberMap[s.from_member_id];
+        if (info) {
+          if (!s.from_member_name && info.name) s.from_member_name = info.name;
+          if (!s.from_member_code && info.code) s.from_member_code = info.code;
+        }
+      }
+    }
 
     return res.status(200).json({
       success: true,

@@ -40,6 +40,7 @@ const getSponsers = async (req, res) => {
         $project: {
     _id: 0,
       Member_id: { $ifNull: ["$Member_id", "$member_id"] },
+      member_code: { $ifNull: ["$member_code", "$Member_id", "$member_id"] },
     Name: { $ifNull: ["$Name", "$name"] },
     status: 1,
       Date_of_joining: 1,

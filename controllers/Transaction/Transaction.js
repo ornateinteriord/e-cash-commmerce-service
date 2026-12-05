@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const TransactionModel = require("../../models/Transaction/Transaction");
 const MemberModel = require("../../models/Users/Member");
+const { sanitizeTxList } = require("../../utils/sanitizeTransactions");
 
 const getTransactionDetails = async (req, res) => {
   try {
@@ -183,95 +184,8 @@ const getTransactionDetails = async (req, res) => {
     const currentDayName = dayNames[dayOfWeek];
     const enabledDays = "Saturday";
 
-    // Mask & sanitize descriptions: query ONLY referenced members/phones instead of scanning full vendor_tbl
-    const codeLookup = {
-      '9004478100': '564080',
-      '9740406962': '566962'
-    };
-    const lookupIds = new Set();
-    const lookupPhones = new Set();
-    const phoneRegex = /\b([6-9]\d{9})\b/g;
-    const idRegex = /\b((?:BMS|U)[A-Za-z0-9_-]+)\b/gi;
-
-    for (const tx of transactions) {
-      const relId = tx?.related_member_id ? String(tx.related_member_id).trim() : "";
-      if (relId) {
-        if (/^[6-9]\d{9}$/.test(relId)) lookupPhones.add(relId);
-        else lookupIds.add(relId);
-      }
-      const desc = String(tx?.description || "");
-      if (desc) {
-        let match;
-        while ((match = phoneRegex.exec(desc)) !== null) {
-          lookupPhones.add(match[1]);
-        }
-        phoneRegex.lastIndex = 0;
-        while ((match = idRegex.exec(desc)) !== null) {
-          lookupIds.add(match[1]);
-        }
-        idRegex.lastIndex = 0;
-      }
-    }
-
-    if (lookupIds.size > 0 || lookupPhones.size > 0) {
-      const orClauses = [];
-      if (lookupIds.size > 0) {
-        const idArr = Array.from(lookupIds);
-        orClauses.push({ Member_id: { $in: idArr } }, { member_id: { $in: idArr } });
-      }
-      if (lookupPhones.size > 0) {
-        orClauses.push({ mobileno: { $in: Array.from(lookupPhones) } });
-      }
-      const referencedMembers = await MemberModel.find({ $or: orClauses })
-        .select('Member_id member_id member_code mobileno')
-        .lean();
-
-      for (const m of referencedMembers) {
-        const code = m.member_code || m.Member_code;
-        if (code) {
-          const cleanCode = String(code).trim();
-          if (m.Member_id) codeLookup[String(m.Member_id).trim()] = cleanCode;
-          if (m.member_id) codeLookup[String(m.member_id).trim()] = cleanCode;
-          if (m.mobileno) codeLookup[String(m.mobileno).trim()] = cleanCode;
-        }
-      }
-    }
-
-    const lookupEntries = Object.entries(codeLookup);
-    const sanitizedTransactions = transactions.map(tx => {
-      let desc = tx.description || "";
-      for (const [key, code] of lookupEntries) {
-        if (desc.includes(key)) {
-          desc = desc.split(key).join(code);
-        }
-      }
-      desc = desc.replace(/\bMember\b/g, 'Vendor').replace(/\bmember\b/g, 'vendor');
-      desc = desc.replace(/\b([6-9]\d{9})\b/g, (phone) => codeLookup[phone] || (phone === '9004478100' ? '564080' : phone === '9740406962' ? '566962' : ('56' + phone.slice(-4))));
-
-      // Rename earnings terms directly from server:
-      // 1. Referral Bonus / Commission -> Referral Benefits
-      desc = desc.replace(/\bLevel\s*(\d+)?\s*Referral\s*(?:Bonus|Commission|Income)\b/gi, (_m, lvl) => lvl ? `Level ${lvl} Referral Benefits` : 'Referral Benefits');
-      desc = desc.replace(/\b(?:Direct\s*)?Referral\s*(?:Bonus|Commission|Income)\b/gi, 'Referral Benefits');
-
-      // 2. Level Daily ROI / Level ROI -> Vendor Benefits
-      desc = desc.replace(/\bLevel\s*(\d+)?\s*(?:Vendor\s*)?(?:Daily\s*)?ROI\b/gi, (_m, lvl) => lvl ? `Level ${lvl} Vendor Benefits` : 'Vendor Benefits');
-      desc = desc.replace(/\bLevel\s*Daily\s*ROI\b/gi, 'Vendor Benefits');
-
-      // 3. Level Income / Level Bonus -> Vendor Benefits
-      desc = desc.replace(/\bLevel\s*(\d+)?\s*(?:Level\s*)?(?:Income|Bonus|Benefits?)\b/gi, (_m, lvl) => lvl ? `Level ${lvl} Vendor Benefits` : 'Vendor Benefits');
-      desc = desc.replace(/\bLevel\s*(?:Income|Bonus|Benefits?)\b/gi, 'Vendor Benefits');
-      desc = desc.replace(/Vendor\s+Level\s+Benefits/gi, 'Vendor Benefits');
-      desc = desc.replace(/Vendor\s+Vendor\s+Benefits/gi, 'Vendor Benefits');
-      desc = desc.replace(/\bVendor(\s+Vendor)+\b/gi, 'Vendor');
-      desc = desc.replace(/\bVendor\s+Vendor\b/gi, 'Vendor');
-
-      const relCode = tx.related_member_code || (tx.related_member_id && codeLookup[tx.related_member_id]) || (tx.related_member_id === '9004478100' ? '564080' : tx.related_member_id === '9740406962' ? '566962' : (/^[6-9]\d{9}$/.test(tx.related_member_id) ? ('56' + tx.related_member_id.slice(-4)) : tx.related_member_id));
-      return {
-        ...tx,
-        description: desc,
-        related_member_code: relCode
-      };
-    });
+    // Batch-enrich descriptions, vendor codes, and source vendor names
+    const sanitizedTransactions = await sanitizeTxList(transactions);
 
     return res.status(200).json({ 
       success: true, 
