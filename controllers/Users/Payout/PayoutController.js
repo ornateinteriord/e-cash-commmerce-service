@@ -1,6 +1,8 @@
 const PayoutModel = require("../../../models/Payout/Payout");
 const TransactionModel = require("../../../models/Transaction/Transaction");
 const MemberModel = require("../../../models/Users/Member");
+const CommissionModel = require("../../../models/commission.model");
+const LevelRoiScheduleModel = require("../../../models/Packages/LevelRoiSchedule");
 const {
   findUplineSponsors,
   updateSponsorReferrals,
@@ -40,6 +42,200 @@ const updateReferralHierarchy = async (newMemberId, sponsorId) => {
   }
 };
 
+/**
+ * Executes activation MLM side effects: upline commissions + Level ROI schedules.
+ * Retries transiently failed individual commissions and throws if DB writes fail.
+ */
+const executeActivationMLM = async ({ memberId, sponsorCode, skipReferralUpdate = false }) => {
+  if (!memberId) {
+    const err = new Error("Member ID is required for MLM commissions");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const newMember = await MemberModel.findOne({
+    $or: [{ Member_id: memberId }, { member_id: memberId }]
+  });
+
+  if (!newMember) {
+    const err = new Error(`Member not found: ${memberId}`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (String(newMember.status || "").toLowerCase() !== "active") {
+    const err = new Error(`Member status must be active, current status: ${newMember.status}`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const resolvedSponsorInput = sponsorCode || newMember.Sponsor_code || newMember.sponsor_id || newMember.introducer;
+  if (!resolvedSponsorInput) {
+    return {
+      new_member: { id: memberId },
+      sponsor: null,
+      commissions_generated: 0,
+      commissions_processed: 0,
+      commissions: [],
+      totalCommission: 0,
+      level_roi_schedules_created: 0,
+      skippedNoSponsor: true
+    };
+  }
+
+  const sponsor = await MemberModel.findOne({
+    $or: [
+      { Member_id: resolvedSponsorInput },
+      { member_id: resolvedSponsorInput },
+      { member_code: resolvedSponsorInput },
+      { mobileno: resolvedSponsorInput }
+    ]
+  });
+  console.log("📗 Found Sponsor:", sponsor?.Member_id || resolvedSponsorInput);
+
+  if (!sponsor) {
+    console.warn(`⚠️ [MLM] Sponsor ${resolvedSponsorInput} not found in member_tbl (e.g. Agent/Root). Skipping MLM commissions without failing activation.`);
+    return {
+      new_member: { id: newMember.Member_id || newMember.member_id },
+      sponsor: null,
+      commissions_generated: 0,
+      commissions_processed: 0,
+      commissions: [],
+      totalCommission: 0,
+      level_roi_schedules_created: 0,
+      skippedNoSponsor: true
+    };
+  }
+
+  const actualMemberId = newMember.Member_id || newMember.member_id;
+  const actualSponsorId = sponsor.Member_id || sponsor.member_id;
+
+  if (newMember.sponsor_id !== actualSponsorId) {
+    await MemberModel.findOneAndUpdate(
+      { $or: [{ Member_id: actualMemberId }, { member_id: actualMemberId }] },
+      {
+        sponsor_id: actualSponsorId,
+        Sponsor_code: actualSponsorId,
+        Sponsor_name: sponsor.Name || sponsor.name
+      }
+    );
+    console.log("🔄 Updated sponsor details for new member:", actualMemberId);
+  }
+
+  if (!skipReferralUpdate) {
+    await updateSponsorReferrals(actualSponsorId, actualMemberId);
+    console.log("👥 Direct sponsor referrals updated");
+  }
+
+  try {
+    const { checkAndUpdateSponsorLevel } = require("../roiService/sponsorLevelService");
+    await checkAndUpdateSponsorLevel(actualSponsorId);
+  } catch (lvlErr) {
+    console.error("⚠️ Sponsor level update failed:", lvlErr.message);
+  }
+
+  const packageAmount = Number(newMember.package_value || newMember.spackage || 0);
+  const uplineSponsors = await findUplineSponsors(actualMemberId, 10, newMember);
+  const commissions = await calculateCommissions(
+    actualMemberId,
+    actualSponsorId,
+    packageAmount > 0 ? packageAmount : null,
+    "Base",
+    uplineSponsors,
+    newMember
+  );
+
+  const createdPayoutIds = [];
+  const createdTxIds = [];
+  const createdCommissionIds = [];
+  const walletCredits = [];
+
+  const rollbackPartialMLM = async () => {
+    const ops = [];
+    if (createdPayoutIds.length) ops.push(PayoutModel.deleteMany({ _id: { $in: createdPayoutIds } }));
+    if (createdTxIds.length) ops.push(TransactionModel.deleteMany({ _id: { $in: createdTxIds } }));
+    if (createdCommissionIds.length) ops.push(CommissionModel.deleteMany({ _id: { $in: createdCommissionIds } }));
+    for (const wc of walletCredits) {
+      ops.push(
+        MemberModel.findOneAndUpdate(
+          { $or: [{ Member_id: wc.sponsor_id }, { member_id: wc.sponsor_id }] },
+          { $inc: { earning_wallet: -Number(wc.amount || 0) } }
+        )
+      );
+    }
+    if (ops.length) await Promise.allSettled(ops);
+  };
+
+  let commissionResults = [];
+  try {
+    if (commissions.length > 0) {
+      commissionResults = await processCommissions(commissions);
+      const recordCreated = (r) => {
+        if (r?.success && r.payout_doc_id) {
+          createdPayoutIds.push(r.payout_doc_id);
+          createdTxIds.push(r.tx_doc_id);
+          createdCommissionIds.push(r.commission_doc_id);
+          walletCredits.push({ sponsor_id: r.sponsor_id, amount: r.amount });
+        }
+      };
+      commissionResults.forEach(recordCreated);
+
+      // Retry once for any individual level that failed (excluding intentional duplicate skips)
+      const failedIndices = [];
+      commissionResults.forEach((r, idx) => {
+        if (!r?.success && !r?.skippedDuplicate) failedIndices.push(idx);
+      });
+      if (failedIndices.length > 0) {
+        const retryList = failedIndices.map((idx) => commissions[idx]);
+        const retryResults = await processCommissions(retryList);
+        retryResults.forEach(recordCreated);
+        failedIndices.forEach((origIdx, retryPos) => {
+          commissionResults[origIdx] = retryResults[retryPos];
+        });
+        const stillFailed = commissionResults.filter((r) => !r?.success && !r?.skippedDuplicate);
+        if (stillFailed.length > 0) {
+          throw new Error(`MLM commission processing failed: ${stillFailed.map((r) => r?.error || "Unknown").join("; ")}`);
+        }
+      }
+    }
+
+    const levelRoiSchedules = packageAmount > 0
+      ? await createLevelRoiSchedules(actualMemberId, packageAmount, uplineSponsors, newMember)
+      : [];
+
+    if (commissions.length > 0) {
+      console.log(`💰 Processed ${commissionResults.filter(r => r?.success).length}/${commissions.length} commissions for new member ${actualMemberId}`);
+    } else {
+      console.log(`⚠️ No commissions generated for new member ${actualMemberId}`);
+    }
+    if (packageAmount > 0) {
+      console.log(`📅 Created ${levelRoiSchedules.length} 100-day Level ROI schedules for new member ${actualMemberId}`);
+    }
+
+    const formattedCommissions = commissions.map(c => ({
+      level: c.level,
+      memberId: c.sponsor_id,
+      memberName: c.sponsor_name,
+      commissionType: c.payout_type || `Level ${c.level} Commission`,
+      amount: Number(c.amount || 0)
+    }));
+    const totalCommission = formattedCommissions.reduce((sum, c) => sum + (c.amount || 0), 0);
+
+    return {
+      new_member: { id: actualMemberId },
+      sponsor: { id: actualSponsorId },
+      commissions_generated: commissions.length,
+      commissions_processed: commissionResults.filter(r => r?.success).length,
+      commissions: formattedCommissions,
+      totalCommission,
+      level_roi_schedules_created: levelRoiSchedules.length
+    };
+  } catch (err) {
+    await rollbackPartialMLM();
+    throw err;
+  }
+};
+
 const triggerMLMCommissions = async (req, res) => {
   try {
     const new_member_id = req.body?.new_member_id || req.query?.new_member_id;
@@ -54,129 +250,26 @@ const triggerMLMCommissions = async (req, res) => {
       });
     }
 
-    // Find new member
-    const newMember = await MemberModel.findOne({
-      $or: [{ Member_id: new_member_id }, { member_id: new_member_id }]
+    const resultData = await executeActivationMLM({
+      memberId: new_member_id,
+      sponsorCode: Sponsor_code,
+      skipReferralUpdate: Boolean(req.body?.skipReferralUpdate)
     });
-
-    if (!newMember) {
-      return res.status(404).json({
-        success: false,
-        message: `Member not found: ${new_member_id}`
-      });
-    }
-
-    if (String(newMember.status || "").toLowerCase() !== "active") {
-      return res.status(400).json({
-        success: false,
-        message: `Member status must be active, current status: ${newMember.status}`
-      });
-    }
-
-    // Find sponsor using flexible lookup
-    const sponsor = await MemberModel.findOne({
-      $or: [
-        { Member_id: Sponsor_code },
-        { member_id: Sponsor_code },
-        { member_code: Sponsor_code },
-        { mobileno: Sponsor_code }
-      ]
-    });
-    console.log("📗 Found Sponsor:", sponsor);
-
-    if (!sponsor) {
-      return res.status(404).json({
-        success: false,
-        message: `Sponsor not found with ID: ${Sponsor_code}`
-      });
-    }
-
-    const actualMemberId = newMember.Member_id || newMember.member_id;
-    const actualSponsorId = sponsor.Member_id || sponsor.member_id;
-
-    // Update member's sponsor details if needed
-    if (newMember.sponsor_id !== actualSponsorId) {
-      await MemberModel.findOneAndUpdate(
-        { $or: [{ Member_id: actualMemberId }, { member_id: actualMemberId }] },
-        {
-          sponsor_id: actualSponsorId,
-          Sponsor_code: actualSponsorId,
-          Sponsor_name: sponsor.Name || sponsor.name
-        }
-      );
-      console.log("🔄 Updated sponsor details for new member:", actualMemberId);
-    }
-
-    // Update direct sponsor's referrals list
-    await updateSponsorReferrals(actualSponsorId, actualMemberId);
-    console.log("👥 Direct sponsor referrals updated");
-
-    // Check and update sponsor level based on referrals
-    try {
-      const { checkAndUpdateSponsorLevel } = require("../roiService/sponsorLevelService");
-      await checkAndUpdateSponsorLevel(actualSponsorId);
-    } catch (lvlErr) {
-      console.error("⚠️ Sponsor level update failed:", lvlErr.message);
-    }
-
-    // Calculate and process multi-level commissions (up to 10 levels based on percentage)
-    // Compute upline chain once and reuse for both commissions and 100-day Level ROI schedules
-    const packageAmount = Number(newMember.package_value || newMember.spackage || 0);
-    const uplineSponsors = await findUplineSponsors(actualMemberId, 10, newMember);
-    const commissions = await calculateCommissions(
-      actualMemberId,
-      actualSponsorId,
-      packageAmount > 0 ? packageAmount : null,
-      "Base",
-      uplineSponsors,
-      newMember
-    );
-
-    const [commissionResults, levelRoiSchedules] = await Promise.all([
-      commissions.length > 0 ? processCommissions(commissions) : Promise.resolve([]),
-      packageAmount > 0 ? createLevelRoiSchedules(actualMemberId, packageAmount, uplineSponsors, newMember) : Promise.resolve([])
-    ]);
-
-    if (commissions.length > 0) {
-      console.log(`💰 Processed ${commissionResults.length} commissions for new member ${actualMemberId}`);
-    } else {
-      console.log(`⚠️ No commissions generated for new member ${actualMemberId}`);
-    }
-    if (packageAmount > 0) {
-      console.log(`📅 Created ${levelRoiSchedules.length} 50-day Level ROI schedules for new member ${actualMemberId}`);
-    }
-
-    const formattedCommissions = commissions.map(c => ({
-      level: c.level,
-      memberId: c.sponsor_id,
-      memberName: c.sponsor_name,
-      commissionType: c.payout_type || `Level ${c.level} Commission`,
-      amount: Number(c.amount || 0)
-    }));
-    const totalCommission = formattedCommissions.reduce((sum, c) => sum + (c.amount || 0), 0);
 
     return res.status(200).json({
       success: true,
       message: "Referral hierarchy and commissions updated successfully",
-      data: {
-        new_member: { id: actualMemberId },
-        sponsor: { id: actualSponsorId },
-        commissions_generated: commissions.length,
-        commissions_processed: commissionResults.filter(r => r.success).length,
-        commissions: formattedCommissions,
-        totalCommission,
-        level_roi_schedules_created: levelRoiSchedules.length
-      },
-      commissions: formattedCommissions,
-      totalCommission,
-      level_roi_schedules_created: levelRoiSchedules.length
+      data: resultData,
+      commissions: resultData.commissions,
+      totalCommission: resultData.totalCommission,
+      level_roi_schedules_created: resultData.level_roi_schedules_created
     });
 
   } catch (error) {
     console.error("❌ Error triggering MLM commissions:", error);
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
-      message: "Server error",
+      message: error.statusCode ? error.message : "Server error",
       error: error.message,
     });
   }
@@ -713,7 +806,65 @@ async function syncAllMissingCommissions(req = null, res = null) {
   }
 }
 
+/**
+ * Self-healing guard: finds recently activated paid members (Dec 2026+) who have
+ * zero Commission and zero LevelRoiSchedule rows due to an interrupted activation
+ * request, and credits their missing commissions & schedules safely.
+ */
+async function reconcileMissingActivationMLM() {
+  try {
+    const candidates = await MemberModel.find({
+      status: "active",
+      package_value: { $gt: 0 },
+      is_non_income: { $ne: true },
+      Date_of_joining: { $gte: "2026-12-01" }
+    }).select("Member_id member_id Sponsor_code sponsor_id spackage").lean();
+
+    const paidWithSponsor = candidates.filter((m) => {
+      if (!m.Sponsor_code && !m.sponsor_id) return false;
+      const pkg = String(m.spackage || "").toLowerCase();
+      return !pkg.includes("non income") && !pkg.includes("nonincome");
+    });
+
+    if (paidWithSponsor.length === 0) return { healedCount: 0 };
+
+    const ids = paidWithSponsor.map((m) => m.Member_id || m.member_id).filter(Boolean);
+    const [existingComs, existingSchedules] = await Promise.all([
+      CommissionModel.find({ source_id: { $in: ids } }).select("source_id").lean(),
+      LevelRoiScheduleModel.find({ from_member_id: { $in: ids } }).select("from_member_id").lean()
+    ]);
+
+    const comSet = new Set(existingComs.map((c) => c.source_id));
+    const schSet = new Set(existingSchedules.map((s) => s.from_member_id));
+
+    let healedCount = 0;
+    for (const m of paidWithSponsor) {
+      const mId = m.Member_id || m.member_id;
+      if (comSet.has(mId) || schSet.has(mId)) continue;
+
+      try {
+        await executeActivationMLM({
+          memberId: mId,
+          sponsorCode: m.Sponsor_code || m.sponsor_id,
+          skipReferralUpdate: true
+        });
+        healedCount++;
+        console.log(`🩺 [MLM Reconcile] Healed missing activation MLM for ${mId}`);
+      } catch (err) {
+        console.error(`❌ [MLM Reconcile] Failed to heal ${mId}:`, err.message);
+      }
+    }
+
+    return { healedCount };
+  } catch (err) {
+    console.error("❌ [MLM Reconcile] Error:", err.message);
+    return { healedCount: 0, error: err.message };
+  }
+}
+
 module.exports = {
+  executeActivationMLM,
+  reconcileMissingActivationMLM,
   triggerMLMCommissions,
   updateReferralHierarchy,
   getMemberCommissionSummary,

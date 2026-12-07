@@ -4,6 +4,7 @@ const TransactionModel = require("../../../models/Transaction/Transaction");
 const CommissionModel = require("../../../models/commission.model");
 const LevelRoiScheduleModel = require("../../../models/Packages/LevelRoiSchedule");
 const moment = require("moment");
+const crypto = require("crypto");
 
 const levelRoiPercentages = {
   1: 5,
@@ -322,6 +323,7 @@ const processSingleCommission = async (commission, session = null) => {
       console.warn(`⚠️ [DUPLICATE BLOCKED] Commission already processed recently for sponsor ${commission.sponsor_id} from ${commission.new_member_id} at Level ${commission.level}. Skipping duplicate.`);
       return {
         success: false,
+        skippedDuplicate: true,
         level: commission.level,
         sponsor_id: commission.sponsor_id,
         error: "Duplicate commission already processed recently"
@@ -329,7 +331,7 @@ const processSingleCommission = async (commission, session = null) => {
     }
 
     // Generate unique payout ID
-    const payoutId = Date.now() + Math.floor(Math.random() * 1000) + commission.level + Math.floor(Math.random() * 1000);
+    const payoutId = Date.now() + crypto.randomInt(1000, 99999) + commission.level;
 
     // Create payout record
     const payout = new PayoutModel({
@@ -390,12 +392,19 @@ const processSingleCommission = async (commission, session = null) => {
     return {
       success: true,
       level: commission.level,
-      amount: commission.amount
+      sponsor_id: commission.sponsor_id,
+      amount: commission.amount,
+      payout_doc_id: payout._id,
+      tx_doc_id: transaction._id,
+      commission_doc_id: commissionRecord._id
     };
   } catch (error) {
     console.error(`❌ Error processing commission for level ${commission.level} (${commission.sponsor_id}):`, error);
     return {
       success: false,
+      skippedDuplicate: false,
+      level: commission.level,
+      sponsor_id: commission.sponsor_id,
       error: error.message
     };
   }
@@ -425,7 +434,7 @@ const createLevelBenefitsTransaction = async (transactionData, session = null) =
 
     // Fixed: Performance optimization - don't query for last ID on every iteration
     // Use a unique compound ID to ensure consistency and speed in high-concurrency 
-    const newTransactionId = `T-L-${payout_id}-${Math.floor(Math.random() * 1000)}`;
+    const newTransactionId = `T-L-${payout_id}-${crypto.randomBytes(2).toString("hex")}`;
 
     const isReferral = payout_type.includes('Referral Bonus') || level === 1;
     const commissionAmount = Number(amount.toFixed(2));
@@ -923,7 +932,7 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount, precomputedUp
 
       if (dailyAmount <= 0) continue;
 
-      const scheduleId = `LROI_${Date.now()}_L${upline.level}_${Math.floor(Math.random() * 1000)}`;
+      const scheduleId = `LROI_${Date.now()}_L${upline.level}_${crypto.randomBytes(3).toString("hex")}`;
 
       schedulesToInsert.push({
         schedule_id: scheduleId,
@@ -955,7 +964,7 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount, precomputedUp
     return createdSchedules;
   } catch (error) {
     console.error("❌ Error creating 100-day Level ROI schedules:", error);
-    return [];
+    throw error;
   }
 };
 

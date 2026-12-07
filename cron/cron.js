@@ -1,7 +1,7 @@
 const cron = require("node-cron");
 const { processDailyROI } = require("../controllers/Users/roiService/roiService");
 const { processAutoUpgrades } = require("../controllers/Packages/autoUpgradeService");
-const { cleanDuplicateReferralBonus } = require("../controllers/Users/Payout/PayoutController");
+const { cleanDuplicateReferralBonus, reconcileMissingActivationMLM } = require("../controllers/Users/Payout/PayoutController");
 
 /**
  * Initialize all cron jobs for the application
@@ -11,6 +11,7 @@ const initCronJobs = () => {
     cron.schedule("00 00 * * *", async () => {
         console.log("⏰ [CRON] Triggering Daily ROI Distribution (Every Day) at 12:00 AM IST...");
         try {
+            await reconcileMissingActivationMLM();
             const result = await processDailyROI();
             console.log("✅ [CRON] Daily ROI Payout completed:", result);
         } catch (error) {
@@ -41,11 +42,15 @@ const initCronJobs = () => {
     setTimeout(async () => {
         console.log("⏰ [CRON] Running Startup ROI Check, Auto-Upgrade & Duplicate Cleanup...");
 
-        // Auto-clean any duplicate referral bonuses
+        // Auto-clean any duplicate referral bonuses and heal any interrupted activations
         try {
             const dupResult = await cleanDuplicateReferralBonus();
             if (dupResult && dupResult.success) {
                 console.log(`🧹 [CRON] Duplicate Referral Check: ${dupResult.message}`);
+            }
+            const mlmReconcile = await reconcileMissingActivationMLM();
+            if (mlmReconcile?.healedCount > 0) {
+                console.log(`🩺 [CRON] Startup MLM Reconcile healed ${mlmReconcile.healedCount} member(s).`);
             }
         } catch (dupErr) {
             console.error("❌ [CRON] Error checking duplicate referral bonus:", dupErr.message);

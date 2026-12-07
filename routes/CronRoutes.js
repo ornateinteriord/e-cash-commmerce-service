@@ -1,6 +1,7 @@
 const express = require("express");
 const { processDailyROI } = require("../controllers/Users/roiService/roiService");
 const { processAutoUpgrades } = require("../controllers/Packages/autoUpgradeService");
+const { reconcileMissingActivationMLM } = require("../controllers/Users/Payout/PayoutController");
 
 const router = express.Router();
 
@@ -24,6 +25,11 @@ router.get("/roi", async (req, res) => {
 
     const startTime = Date.now();
     try {
+        const mlmReconcile = await reconcileMissingActivationMLM();
+        if (mlmReconcile?.healedCount > 0) {
+            console.log(`🩺 [CRON] Healed ${mlmReconcile.healedCount} missing activation MLM entries.`);
+        }
+
         const roiResult = await processDailyROI();
         console.log(`✅ [CRON] Vercel ROI Payout completed:`, roiResult);
 
@@ -44,6 +50,7 @@ router.get("/roi", async (req, res) => {
             message: "ROI & Auto-Upgrade processing completed",
             duration: `${duration}s`,
             data: {
+                mlmReconcile,
                 roi: roiResult,
                 autoUpgrade: autoUpgradeResult
             }

@@ -4,7 +4,7 @@ const moment = require("moment");
 const AdminModel = require("../../../models/Admin/Admin");
 const TransactionModel = require("../../../models/Transaction/Transaction");
 const PayoutModel = require("../../../models/Payout/Payout");
-const { triggerMLMCommissions } = require("../Payout/PayoutController");
+const { triggerMLMCommissions, executeActivationMLM } = require("../Payout/PayoutController");
 const { processMemberROI } = require("../roiService/roiService");
 const AddOnPackageModel = require("../../../models/Packages/AddOnPackage");
 
@@ -332,6 +332,21 @@ const activateMemberPackage = async (req, res) => {
     }
 
     const activationDate = moment().utcOffset("+05:30").format("YYYY-MM-DD");
+    const previousMemberSnapshot = {
+      status: existingMember.status,
+      spackage: existingMember.spackage,
+      package_value: existingMember.package_value,
+      upgrade_status: existingMember.upgrade_status,
+      Date_of_joining: existingMember.Date_of_joining,
+      is_non_income: existingMember.is_non_income,
+      roi_status: existingMember.roi_status,
+      roi_payout_target: existingMember.roi_payout_target,
+      roi_payout_count: existingMember.roi_payout_count,
+      roi_daily_amount: existingMember.roi_daily_amount,
+      roi_total_paid: existingMember.roi_total_paid,
+      roi_start_date: existingMember.roi_start_date,
+      roi_last_payout_date: existingMember.roi_last_payout_date,
+    };
 
     // ── Activation WITH Package ──
     const amount = selectedPackage.value;
@@ -422,48 +437,58 @@ const activateMemberPackage = async (req, res) => {
       });
     }
 
-    // 4. ✅ Trigger MLM level commissions
-    try {
-      const sponsorCode = updatedMember.Sponsor_code || updatedMember.sponsor_id || existingMember.Sponsor_code || existingMember.sponsor_id;
-      req.body.new_member_id = actualMemberId;
-      req.body.Sponsor_code = sponsorCode;
-
-      let mlmData = null;
-      if (sponsorCode) {
-        await triggerMLMCommissions(req, {
-          status: (code) => ({
-            json: (data) => { mlmData = data; return data; }
-          }),
-          json: (data) => { mlmData = data; return data; }
+    // 4. ✅ Trigger MLM level commissions & Level ROI schedules (retry once, rollback if persistent failure)
+    const sponsorCode = updatedMember.Sponsor_code || updatedMember.sponsor_id || existingMember.Sponsor_code || existingMember.sponsor_id;
+    let mlmData = null;
+    if (sponsorCode) {
+      try {
+        mlmData = await executeActivationMLM({
+          memberId: actualMemberId,
+          sponsorCode,
+          skipReferralUpdate: false
         });
+      } catch (firstMlmErr) {
+        console.warn("⚠️ First MLM activation attempt failed, retrying cleanly:", firstMlmErr.message);
+        try {
+          mlmData = await executeActivationMLM({
+            memberId: actualMemberId,
+            sponsorCode,
+            skipReferralUpdate: true
+          });
+        } catch (retryMlmErr) {
+          console.error("❌ MLM Error during activation (rollback triggered):", retryMlmErr);
+          await Promise.allSettled([
+            MemberModel.findOneAndUpdate(
+              { $or: [{ Member_id: actualMemberId }, { member_id: actualMemberId }] },
+              { $set: previousMemberSnapshot }
+            ),
+            PayoutModel.deleteOne({ _id: payout._id }),
+            TransactionModel.deleteOne({ _id: activationTx._id })
+          ]);
+          return res.status(retryMlmErr.statusCode || 500).json({
+            success: false,
+            message: "Package activation was rolled back because referral commission / Level ROI setup failed. Please try again.",
+            error: retryMlmErr.message
+          });
+        }
       }
-
-      const commissions = mlmData?.commissions || mlmData?.data?.commissions || [];
-      const totalCommission = mlmData?.totalCommission || mlmData?.data?.totalCommission || 0;
-
-      return res.status(200).json({
-        success: true,
-        data: {
-          ...(updatedMember.toObject ? updatedMember.toObject() : updatedMember),
-          commissions,
-          totalCommission
-        },
-        commissions,
-        totalCommission,
-        message: `${selectedPackage.name} activated and stored in add-on table.`,
-        mlm_result: mlmData
-      });
-    } catch (mlmError) {
-      console.error("❌ MLM Error during activation:", mlmError);
-      return res.status(200).json({
-        success: true,
-        data: updatedMember,
-        message: "Member activated with package, but referral update failed.",
-        mlm_error: mlmError.message,
-        commissions: [],
-        totalCommission: 0
-      });
     }
+
+    const commissions = mlmData?.commissions || [];
+    const totalCommission = mlmData?.totalCommission || 0;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...(updatedMember.toObject ? updatedMember.toObject() : updatedMember),
+        commissions,
+        totalCommission
+      },
+      commissions,
+      totalCommission,
+      message: `${selectedPackage.name} activated and stored in add-on table.`,
+      mlm_result: mlmData
+    });
 
   } catch (error) {
     console.error("Error activating package:", error);
@@ -667,19 +692,47 @@ const updateMemberStatus = async (req, res) => {
       });
       await Promise.all([payout.save(), activationTx.save()]);
 
-      try {
-        // Trigger MLM commissions
-        await triggerMLMCommissions({
-          body: {
-            new_member_id: updatedMember.Member_id,
-            Sponsor_code: updatedMember.sponsor_id || updatedMember.Sponsor_code
+      const mlmSponsorCode = updatedMember.sponsor_id || updatedMember.Sponsor_code;
+      if (mlmSponsorCode) {
+        try {
+          await executeActivationMLM({
+            memberId: updatedMember.Member_id,
+            sponsorCode: mlmSponsorCode,
+            skipReferralUpdate: false
+          });
+        } catch (mlmError) {
+          console.warn("⚠️ MLM Commission retry in updateMemberStatus:", mlmError.message);
+          try {
+            await executeActivationMLM({
+              memberId: updatedMember.Member_id,
+              sponsorCode: mlmSponsorCode,
+              skipReferralUpdate: true
+            });
+          } catch (retryErr) {
+            console.error("❌ MLM Commission Error in updateMemberStatus (rolling back):", retryErr);
+            await Promise.allSettled([
+              MemberModel.findOneAndUpdate(query, {
+                $set: {
+                  status: existingMember.status,
+                  upgrade_status: existingMember.upgrade_status,
+                  roi_status: existingMember.roi_status,
+                  roi_payout_count: existingMember.roi_payout_count,
+                  roi_start_date: existingMember.roi_start_date,
+                  roi_last_payout_date: existingMember.roi_last_payout_date,
+                  roi_payout_target: existingMember.roi_payout_target,
+                  roi_daily_amount: existingMember.roi_daily_amount
+                }
+              }),
+              PayoutModel.deleteOne({ _id: payout._id }),
+              TransactionModel.deleteOne({ _id: activationTx._id })
+            ]);
+            return res.status(retryErr.statusCode || 500).json({
+              success: false,
+              message: "Status activation rolled back because MLM commission distribution failed.",
+              error: retryErr.message
+            });
           }
-        }, {
-          status: (code) => ({ json: (data) => data }),
-          json: (data) => data
-        });
-      } catch (mlmError) {
-        console.error("MLM Commission Error:", mlmError);
+        }
       }
     }
 

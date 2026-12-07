@@ -474,8 +474,9 @@ const buyPackageDirectly = async (req, res) => {
     const request_id = `DIR${Date.now()}`; // Pseudo request ID for tracking
 
     // CASE A: Primary Package
+    const wasNewPrimary = !targetMember.package_value || targetMember.package_value === 0;
     const todayStr = moment().utcOffset("+05:30").format("YYYY-MM-DD");
-    if (!targetMember.package_value || targetMember.package_value === 0) {
+    if (wasNewPrimary) {
       targetMember.package_value = requested_amount;
       targetMember.spackage = `PKG-${requested_amount}`;
       targetMember.status = "active";
@@ -526,8 +527,8 @@ const buyPackageDirectly = async (req, res) => {
       console.error(`⚠️ Sponsor level promotion check failed:`, lvlErr.message);
     }
 
-    // 4.1 MLM Commissions - For Target Member's Sponsor
-    try {
+    // 4.1 MLM Commissions (+ Level ROI schedules for new Primary package) - retry once if needed
+    const runDirectMlm = async () => {
       const commissions = await mlmService.calculateCommissions(
         finalTargetId,
         targetMember.sponsor_id,
@@ -535,10 +536,26 @@ const buyPackageDirectly = async (req, res) => {
         "Invest Amount"
       );
       if (commissions.length > 0) {
-        await mlmService.processCommissions(commissions);
+        const results = await mlmService.processCommissions(commissions);
+        const failed = results.filter((r) => !r?.success && !r?.skippedDuplicate);
+        if (failed.length > 0) {
+          throw new Error(failed.map((f) => f?.error || "Unknown commission error").join("; "));
+        }
       }
+      if (wasNewPrimary) {
+        await mlmService.createLevelRoiSchedules(finalTargetId, requested_amount);
+      }
+    };
+
+    try {
+      await runDirectMlm();
     } catch (commErr) {
-      console.error(`⚠️ Commission distribution failed:`, commErr.message);
+      console.warn(`⚠️ Commission/schedule attempt failed in buyPackageDirectly, retrying:`, commErr.message);
+      try {
+        await runDirectMlm();
+      } catch (retryErr) {
+        console.error(`❌ Commission/schedule distribution failed after retry:`, retryErr.message);
+      }
     }
 
     // 5. Banking Receipt

@@ -354,13 +354,20 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
             levelRoiQuery.sponsor_id = targetMemberId;
         }
 
-        const activeSchedules = await LevelRoiScheduleModel.find(levelRoiQuery);
-        // console.log(`🔍 [Level Daily ROI - No Conditions] Found ${activeSchedules.length} active Level ROI schedules.`);
+        const activeSchedules = await LevelRoiScheduleModel.find(levelRoiQuery).lean();
+        // Batch pre-fetch sponsors, source vendors, and existing Level Daily ROI transactions
+        // to avoid thousands of sequential DB roundtrips during cron catch-up.
+        const lroiMemberMap = new Map();
+        const allCandidateDates = new Set();
+        const schedulePlans = [];
 
-        for (const schedule of activeSchedules) {
-            try {
+        if (activeSchedules.length > 0) {
+            const memberIdSet = new Set();
+            const todayMoment = moment(todayStr, "YYYY-MM-DD");
+
+            for (const schedule of activeSchedules) {
                 const targetDays = schedule.target_days || 100;
-                let currentCount = schedule.payout_count || 0;
+                const currentCount = schedule.payout_count || 0;
 
                 if (currentCount >= targetDays) {
                     await LevelRoiScheduleModel.updateOne(
@@ -370,41 +377,62 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                     continue;
                 }
 
-                // Check sponsor still exists and is active
-                const sponsor = await MemberModel.findOne({
-                    $or: [
-                        { Member_id: schedule.sponsor_id },
-                        { member_id: schedule.sponsor_id }
-                    ]
-                });
-
-                if (!sponsor || String(sponsor.status || "").toLowerCase() !== "active") {
-                    console.log(`⚠️ Sponsor ${schedule.sponsor_id} inactive or not found. Skipping schedule ${schedule.schedule_id}.`);
-                    continue;
-                }
-
-                const sponsorRank = Number(sponsor.level) || 0;
-
-                // Determine start date and next eligible dates (Daily starts the NEXT DAY after activation)
                 const startDateStr = schedule.start_date || todayStr;
                 const lastPayoutDateStr = schedule.last_payout_date || null;
+                let dateCursor = !lastPayoutDateStr
+                    ? moment(startDateStr, "YYYY-MM-DD").add(1, "days")
+                    : moment(lastPayoutDateStr, "YYYY-MM-DD").add(1, "days");
 
-                let dateCursor;
-                if (!lastPayoutDateStr) {
-                    dateCursor = moment(startDateStr, "YYYY-MM-DD").add(1, "days");
-                } else {
-                    dateCursor = moment(lastPayoutDateStr, "YYYY-MM-DD").add(1, "days");
-                }
-
-                const todayMoment = moment(todayStr, "YYYY-MM-DD");
                 const daysToProcess = [];
-
                 while (dateCursor.isSameOrBefore(todayMoment) && (currentCount + daysToProcess.length) < targetDays) {
-                    daysToProcess.push(dateCursor.format("YYYY-MM-DD"));
+                    const dStr = dateCursor.format("YYYY-MM-DD");
+                    daysToProcess.push(dStr);
+                    allCandidateDates.add(dStr);
                     dateCursor.add(1, "days");
                 }
 
-                if (daysToProcess.length === 0) {
+                if (daysToProcess.length === 0) continue;
+
+                if (schedule.sponsor_id) memberIdSet.add(schedule.sponsor_id);
+                if (schedule.from_member_id) memberIdSet.add(schedule.from_member_id);
+                schedulePlans.push({ schedule, daysToProcess, targetDays });
+            }
+
+            if (memberIdSet.size > 0) {
+                const memberIdsArr = Array.from(memberIdSet);
+                const preloadedMembers = await MemberModel.find({
+                    $or: [
+                        { Member_id: { $in: memberIdsArr } },
+                        { member_id: { $in: memberIdsArr } }
+                    ]
+                }).select("Member_id member_id member_code Name name mobileno contactno status level").lean();
+
+                for (const m of preloadedMembers) {
+                    if (m.Member_id) lroiMemberMap.set(m.Member_id, m);
+                    if (m.member_id) lroiMemberMap.set(m.member_id, m);
+                }
+            }
+        }
+
+        const existingLroiKeySet = new Set();
+        if (schedulePlans.length > 0 && allCandidateDates.size > 0) {
+            const existingLroiTxs = await TransactionModel.find({
+                transaction_type: "Level Daily ROI",
+                transaction_date: { $in: Array.from(allCandidateDates) }
+            }).select("member_id related_member_id level transaction_date").lean();
+
+            for (const tx of existingLroiTxs) {
+                existingLroiKeySet.add(`${tx.member_id}:${tx.related_member_id}:${tx.level}:${tx.transaction_date}`);
+            }
+        }
+
+        for (const { schedule, daysToProcess, targetDays } of schedulePlans) {
+            try {
+                let currentCount = schedule.payout_count || 0;
+
+                const sponsor = lroiMemberMap.get(schedule.sponsor_id);
+                if (!sponsor || String(sponsor.status || "").toLowerCase() !== "active") {
+                    console.log(`⚠️ Sponsor ${schedule.sponsor_id} inactive or not found. Skipping schedule ${schedule.schedule_id}.`);
                     continue;
                 }
 
@@ -412,13 +440,10 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                 const totalTarget = Number(schedule.total_amount) || (dailyAmount * targetDays);
                 let currentPaid = Number(schedule.total_paid) || 0;
 
+                const sourceVendor = lroiMemberMap.get(schedule.from_member_id);
+                const sourceCode = schedule.from_member_code || sourceVendor?.member_code || schedule.from_member_id;
+
                 for (const payoutDate of daysToProcess) {
-                    /*
-                    // Level matching condition (commented out as per user request to avoid affecting active database schedules)
-                    if (schedule.level > 1 && sponsorRank < schedule.level) {
-                        continue;
-                    }
-                    */
                     const remainingAllowed = Math.max(0, totalTarget - currentPaid);
                     if (remainingAllowed <= 0) {
                         await LevelRoiScheduleModel.updateOne(
@@ -432,14 +457,8 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                     const newCount = currentCount + 1;
 
                     // Idempotency: Prevent duplicate Level Daily ROI from the same member to same sponsor on the same date
-                    const existingLroiTx = await TransactionModel.findOne({
-                        member_id: schedule.sponsor_id,
-                        related_member_id: schedule.from_member_id,
-                        level: schedule.level,
-                        transaction_type: "Level Daily ROI",
-                        transaction_date: payoutDate
-                    });
-                    if (existingLroiTx) {
+                    const lroiKey = `${schedule.sponsor_id}:${schedule.from_member_id}:${schedule.level}:${payoutDate}`;
+                    if (existingLroiKeySet.has(lroiKey)) {
                         console.log(`⚠️ [Level Daily ROI] Payout already recorded for ${schedule.sponsor_id} from ${schedule.from_member_id} on ${payoutDate}. Skipping duplicate.`);
                         await LevelRoiScheduleModel.updateOne(
                             { schedule_id: schedule.schedule_id },
@@ -447,11 +466,9 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                         );
                         continue;
                     }
+                    existingLroiKeySet.add(lroiKey);
 
                     const txId = `LROI_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
-
-                    const sourceVendor = await MemberModel.findOne({ Member_id: schedule.from_member_id }).select('member_code').lean();
-                    const sourceCode = schedule.from_member_code || sourceVendor?.member_code || schedule.from_member_id;
                     const descText = `Level ${schedule.level} Vendor Level Benefits (₹${actualDaily}/day) - Day ${newCount}/${targetDays} from Vendor ${sourceCode}`;
 
                     // 1. Create Transaction (vw_credit sale value / vendor wallet balance)
@@ -518,8 +535,6 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                             }
                         }
                     );
-
-                    // console.log(`✅ [Level Daily ROI] Credited ₹${actualDaily} to ${schedule.sponsor_id} (Level ${schedule.level}, Day ${newCount}/${targetDays})`);
 
                     if (isScheduleDone) break;
                 }
