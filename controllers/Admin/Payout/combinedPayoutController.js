@@ -1,6 +1,7 @@
 const MemberModel = require("../../../models/Users/Member");
 const TransactionModel = require("../../../models/Transaction/Transaction");
 const CombinedPayoutModel = require("../../../models/Payout/CombinedPayout");
+const { getNextPayoutReceiptNo } = require("../../../utils/receiptCounter");
 const {
   DEDUCTION_RATE,
   WALLET_REGISTRY,
@@ -120,12 +121,13 @@ const createCombinedPayout = async (req, res) => {
 
     if (process_immediately) {
       await Promise.all(
-        pendingTxs.map((tx) => {
+        pendingTxs.map(async (tx) => {
           const gross = extractWithdrawalGross(tx);
           // const existingDed = roundMoney(tx.deduction);
           // const txDed = existingDed > 0 ? existingDed : roundMoney(gross * DEDUCTION_RATE);
           const txDed = roundMoney(gross * DEDUCTION_RATE);
           const txNet = roundMoney(gross - txDed);
+          const receiptNo = tx.receipt_no || (await getNextPayoutReceiptNo());
 
           return TransactionModel.updateOne(
             { _id: tx._id, status: { $in: ["Pending", "Processing"] } },
@@ -133,6 +135,7 @@ const createCombinedPayout = async (req, res) => {
               $set: {
                 status: "Completed",
                 reference_no: batchId,
+                receipt_no: receiptNo,
                 deduction: txDed.toFixed(2),
                 net_amount: txNet.toFixed(2),
                 description: `${tx.description || "Withdrawal"} [Combined Batch: ${batchId}]`,
@@ -198,12 +201,13 @@ const processCombinedPayout = async (req, res) => {
     });
 
     await Promise.all(
-      pendingTxs.map((tx) => {
+      pendingTxs.map(async (tx) => {
         const gross = extractWithdrawalGross(tx);
         // const existingDed = roundMoney(tx.deduction);
         // const txDed = existingDed > 0 ? existingDed : roundMoney(gross * DEDUCTION_RATE);
         const txDed = roundMoney(gross * DEDUCTION_RATE);
         const txNet = roundMoney(gross - txDed);
+        const receiptNo = tx.receipt_no || (await getNextPayoutReceiptNo());
 
         return TransactionModel.updateOne(
           { _id: tx._id },
@@ -211,6 +215,7 @@ const processCombinedPayout = async (req, res) => {
             $set: {
               status: "Completed",
               reference_no: batchId,
+              receipt_no: receiptNo,
               deduction: txDed.toFixed(2),
               net_amount: txNet.toFixed(2),
               description: `${tx.description || "Withdrawal"} [Combined Batch: ${batchId}]`,

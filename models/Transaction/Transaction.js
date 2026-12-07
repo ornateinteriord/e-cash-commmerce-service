@@ -40,6 +40,7 @@ const TransactionSchema = new mongoose.Schema(
     related_member_name: { type: String },
     related_payout_id: { type: String },
     reference_no: { type: String },
+    receipt_no: { type: String, index: true },
     remarks: { type: String, default: "" },
     approved_at: { type: Date },
 

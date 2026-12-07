@@ -3,6 +3,7 @@
 
 const TransactionModel = require("../../../models/Transaction/Transaction");
 const MemberModel = require("../../../models/Users/Member");
+const { getNextPayoutReceiptNo } = require("../../../utils/receiptCounter");
 
 // @access  Private/Admin
 const getPendingTransactions = async (req, res) => {
@@ -134,6 +135,9 @@ const approveWithdrawal = async (req, res) => {
       transaction.remarks = "";
     }
     transaction.approved_at = new Date();
+    if (!transaction.receipt_no) {
+      transaction.receipt_no = await getNextPayoutReceiptNo();
+    }
 
     // Update transaction status to Completed
     transaction.status = 'Completed';
@@ -144,6 +148,7 @@ const approveWithdrawal = async (req, res) => {
       message: "Withdrawal approved successfully",
       data: {
         transactionId: transaction.transaction_id,
+        receiptNo: transaction.receipt_no,
         memberId: transaction.member_id,
         amount: parseFloat(transaction.vw_debit) || parseFloat(transaction.ew_debit) || parseFloat(transaction.gross_amount) || 0,
         status: transaction.status,
