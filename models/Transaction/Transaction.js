@@ -40,6 +40,8 @@ const TransactionSchema = new mongoose.Schema(
     related_member_name: { type: String },
     related_payout_id: { type: String },
     reference_no: { type: String },
+    remarks: { type: String, default: "" },
+    approved_at: { type: Date },
 
     // Payment-related fields
     is_loan_repayment: { type: Boolean, default: false },

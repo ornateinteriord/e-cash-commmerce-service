@@ -57,8 +57,20 @@ const getPendingTransactions = async (req, res) => {
             member_code: 1,
             mobileno: 1,
             contactno: 1,
+            email: 1,
+            address: 1,
+            city: 1,
+            state: 1,
+            pincode: 1,
+            bank_name: 1,
+            accountName: 1,
             ifsc_code: 1,
             account_number: 1,
+            upi_id: 1,
+            Pan_no: 1,
+            pan_no: 1,
+            aadharcard_no: 1,
+            profile_image: 1,
             _id: 0,
           }
         ).lean()
@@ -92,6 +104,8 @@ const getPendingTransactions = async (req, res) => {
 const approveWithdrawal = async (req, res) => {
   try {
     const { transaction_id } = req.params;
+    const rawRemarks = req.body && req.body.remarks !== undefined ? req.body.remarks : "";
+    const trimmedRemarks = typeof rawRemarks === "string" ? rawRemarks.trim() : String(rawRemarks || "").trim();
 
     // Find specific pending withdrawal transaction
     const transaction = await TransactionModel.findOne({
@@ -113,6 +127,14 @@ const approveWithdrawal = async (req, res) => {
       transaction.net_amount = grossAmount.toFixed(2);
     }
 
+    // Store admin remarks (if provided) and mark payout approved
+    if (trimmedRemarks) {
+      transaction.remarks = trimmedRemarks;
+    } else if (transaction.remarks === undefined) {
+      transaction.remarks = "";
+    }
+    transaction.approved_at = new Date();
+
     // Update transaction status to Completed
     transaction.status = 'Completed';
     await transaction.save();
@@ -124,7 +146,9 @@ const approveWithdrawal = async (req, res) => {
         transactionId: transaction.transaction_id,
         memberId: transaction.member_id,
         amount: parseFloat(transaction.vw_debit) || parseFloat(transaction.ew_debit) || parseFloat(transaction.gross_amount) || 0,
-        status: transaction.status
+        status: transaction.status,
+        remarks: transaction.remarks || "",
+        approvedAt: transaction.approved_at
       }
     });
   } catch (error) {

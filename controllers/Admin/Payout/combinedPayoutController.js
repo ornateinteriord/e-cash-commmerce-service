@@ -136,6 +136,8 @@ const createCombinedPayout = async (req, res) => {
                 deduction: txDed.toFixed(2),
                 net_amount: txNet.toFixed(2),
                 description: `${tx.description || "Withdrawal"} [Combined Batch: ${batchId}]`,
+                remarks: String(remarks || "").trim(),
+                approved_at: new Date(),
               },
             }
           );
@@ -212,6 +214,8 @@ const processCombinedPayout = async (req, res) => {
               deduction: txDed.toFixed(2),
               net_amount: txNet.toFixed(2),
               description: `${tx.description || "Withdrawal"} [Combined Batch: ${batchId}]`,
+              remarks: String(req.body?.remarks ?? claimedBatch.remarks ?? "").trim(),
+              approved_at: new Date(),
             },
           }
         );
