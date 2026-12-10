@@ -861,8 +861,9 @@ const distributeROICommission = async (memberId, roiAmount, session = null, cust
  * @param {number} packageAmount - The package investment amount
  * @returns {Array} List of created schedule records
  */
-const createLevelRoiSchedules = async (newMemberId, packageAmount, precomputedUplines = null, preloadedMember = null) => {
+const createLevelRoiSchedules = async (newMemberId, packageAmount, precomputedUplines = null, preloadedMember = null, options = {}) => {
   try {
+    const { isAddOn = false } = options || {};
     if (!packageAmount || Number(packageAmount) <= 0) {
       console.log(`⚠️ Invalid package amount for Level ROI schedules: ${packageAmount}`);
       return [];
@@ -891,16 +892,20 @@ const createLevelRoiSchedules = async (newMemberId, packageAmount, precomputedUp
       return [];
     }
 
-    // Fetch all existing schedules for this member in a single query
-    const existingSchedules = await LevelRoiScheduleModel.find({
-      from_member_id: newMemberId,
-      status: { $in: ["Active", "Paused", "Completed"] }
-    }).select("sponsor_id level").lean();
+    // Fetch all existing schedules for this member in a single query (only used for primary deduplication)
+    const existingSchedules = isAddOn
+      ? []
+      : await LevelRoiScheduleModel.find({
+          from_member_id: newMemberId,
+          status: { $in: ["Active", "Paused", "Completed"] }
+        }).select("sponsor_id level").lean();
     const existingKeys = new Set(existingSchedules.map(s => `${s.sponsor_id}:${s.level}`));
 
     const schedulesToInsert = [];
     const todayStr = moment().utcOffset("+05:30").format("YYYY-MM-DD");
-    const downlineDailyRoi = Number(newMember.roi_daily_amount) > 0
+    const downlineDailyRoi = isAddOn
+      ? Number((Number(packageAmount) * 0.005).toFixed(2))
+      : Number(newMember.roi_daily_amount) > 0
       ? Number(newMember.roi_daily_amount)
       : Number((packageAmount * 0.005).toFixed(2));
 

@@ -558,7 +558,24 @@ const getLevelRoiSchedules = async (req, res) => {
 
     let query = {};
     if (member_id) {
-      query.sponsor_id = member_id;
+      const m = await MemberModel.findOne({
+        $or: [
+          { Member_id: member_id },
+          { member_id: member_id },
+          { member_code: member_id },
+          { mobileno: member_id },
+        ],
+      })
+        .select("Member_id member_id member_code mobileno")
+        .lean();
+      const idVariants = [
+        ...new Set(
+          [member_id, m?.Member_id, m?.member_id, m?.member_code, m?.mobileno]
+            .map((x) => (x ? String(x).trim() : ""))
+            .filter(Boolean)
+        ),
+      ];
+      query.sponsor_id = idVariants.length > 1 ? { $in: idVariants } : member_id;
     }
 
     const schedules = await LevelRoiScheduleModel.find(query).sort({ createdAt: -1 }).lean();

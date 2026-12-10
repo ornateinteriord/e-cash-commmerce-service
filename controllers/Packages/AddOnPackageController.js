@@ -388,7 +388,8 @@ const getMemberRequests = async (req, res) => {
 // User instantly buys a package using Top Up Wallet
 const buyPackageDirectly = async (req, res) => {
   try {
-    const { member_id, requested_amount, target_member_id } = req.body;
+    const { member_id, requested_amount, target_member_id, admin_override } = req.body;
+    const isAdminOverride = Boolean(admin_override);
 
     if (!member_id || !requested_amount) {
       return res.status(400).json({ success: false, message: "Member ID and Amount are required" });
@@ -421,54 +422,56 @@ const buyPackageDirectly = async (req, res) => {
 
     // Re-investment 2X restriction removed - vendors can load funds freely anytime
 
-    // 1. Verify Credits Balance for Payer
-    const transactions = await TransactionModel.find({ member_id: member_id });
-    const nonLoanTransactions = transactions.filter(tx =>
-      !tx.transaction_type?.toLowerCase().includes('loan') &&
-      !tx.description?.toLowerCase().includes('loan')
-    );
-    const completedAndPendingTx = nonLoanTransactions.filter(tx =>
-      tx.status === "Completed" || tx.status === "Pending" || tx.status === "Approved"
-    );
-    const availableBalance = completedAndPendingTx.reduce((acc, tx) =>
-      acc + (parseFloat(tx.ew_credit) || 0) - (parseFloat(tx.ew_debit) || 0), 0
-    );
-    const creditsBalance = Math.max(availableBalance, payer.wallet_balance || 0);
+    // 1. Verify & Deduct Credits Balance for Payer (skipped when Admin directly activates add-on)
+    if (!isAdminOverride) {
+      const transactions = await TransactionModel.find({ member_id: member_id });
+      const nonLoanTransactions = transactions.filter(tx =>
+        !tx.transaction_type?.toLowerCase().includes('loan') &&
+        !tx.description?.toLowerCase().includes('loan')
+      );
+      const completedAndPendingTx = nonLoanTransactions.filter(tx =>
+        tx.status === "Completed" || tx.status === "Pending" || tx.status === "Approved"
+      );
+      const availableBalance = completedAndPendingTx.reduce((acc, tx) =>
+        acc + (parseFloat(tx.ew_credit) || 0) - (parseFloat(tx.ew_debit) || 0), 0
+      );
+      const creditsBalance = Math.max(availableBalance, payer.wallet_balance || 0);
 
-    if (creditsBalance < Number(requested_amount)) {
-      return res.status(400).json({ success: false, message: "Insufficient Credits Balance." });
+      if (creditsBalance < Number(requested_amount)) {
+        return res.status(400).json({ success: false, message: "Insufficient Credits Balance." });
+      }
+
+      // 2. Deduct from Credits Balance (Payer)
+      const newTxId = await generateTransactionId("INV");
+
+      let description = "Direct Invest Amount";
+      if (member_id !== finalTargetId) {
+        description = `Invest Amount for vendor ${targetMember?.member_code || finalTargetId}`;
+      }
+
+      const deductionTx = new TransactionModel({
+        transaction_id: newTxId.toString(),
+        transaction_date: new Date(),
+        member_id: member_id,
+        Name: payer.Name,
+        mobileno: payer.mobileno,
+        description: description,
+        transaction_type: "Invest Amount",
+        ew_credit: 0,
+        ew_debit: Number(requested_amount),
+        status: "Completed",
+        net_amount: Number(requested_amount),
+        gross_amount: Number(requested_amount),
+        balance: (creditsBalance - Number(requested_amount)).toString()
+      });
+      await deductionTx.save();
+
+      // Deduct the Credits balance in the Member table
+      await MemberModel.findOneAndUpdate(
+        { Member_id: member_id },
+        { $inc: { wallet_balance: -Number(requested_amount) } }
+      );
     }
-
-    // 2. Deduct from Credits Balance (Payer)
-    const newTxId = await generateTransactionId("INV");
-
-    let description = "Direct Invest Amount";
-    if (member_id !== finalTargetId) {
-      description = `Invest Amount for vendor ${targetMember?.member_code || finalTargetId}`;
-    }
-
-    const deductionTx = new TransactionModel({
-      transaction_id: newTxId.toString(),
-      transaction_date: new Date(),
-      member_id: member_id,
-      Name: payer.Name,
-      mobileno: payer.mobileno,
-      description: description,
-      transaction_type: "Invest Amount",
-      ew_credit: 0,
-      ew_debit: Number(requested_amount),
-      status: "Completed",
-      net_amount: Number(requested_amount),
-      gross_amount: Number(requested_amount),
-      balance: (creditsBalance - Number(requested_amount)).toString()
-    });
-    await deductionTx.save();
-
-    // Deduct the Credits balance in the Member table
-    await MemberModel.findOneAndUpdate(
-      { Member_id: member_id },
-      { $inc: { wallet_balance: -Number(requested_amount) } }
-    );
 
     // 3. Activate Investment & Daily Incentive for Target Member
     const request_id = `DIR${Date.now()}`; // Pseudo request ID for tracking
@@ -504,7 +507,7 @@ const buyPackageDirectly = async (req, res) => {
         roi_start_date: todayStr,
         roi_last_payout_date: null,
         request_id: request_id,
-        admin_id: "SYSTEM_DIRECT"
+        admin_id: isAdminOverride ? "ADMIN_DIRECT" : "SYSTEM_DIRECT"
       });
       await newAddOn.save();
     }
@@ -542,9 +545,9 @@ const buyPackageDirectly = async (req, res) => {
           throw new Error(failed.map((f) => f?.error || "Unknown commission error").join("; "));
         }
       }
-      if (wasNewPrimary) {
-        await mlmService.createLevelRoiSchedules(finalTargetId, requested_amount);
-      }
+      await mlmService.createLevelRoiSchedules(finalTargetId, requested_amount, null, null, {
+        isAddOn: !wasNewPrimary
+      });
     };
 
     try {
@@ -575,12 +578,12 @@ const buyPackageDirectly = async (req, res) => {
         receipt_date: new Date(),
         received_from: payer.Name,
         receipt_details: `Direct Invest Amount ${member_id !== finalTargetId ? 'for ' + finalTargetId : ''} - ${requested_amount}`,
-        mode_of_payment_received: "Credits Wallet",
+        mode_of_payment_received: isAdminOverride ? "Admin Direct" : "Credits Wallet",
         amount: requested_amount,
         status: "active",
         ref_no: request_id,
         receipt_no: `REC-${Date.now()}`,
-        entered_by: "SYSTEM_DIRECT",
+        entered_by: isAdminOverride ? "ADMIN_DIRECT" : "SYSTEM_DIRECT",
         branch_code: payer.branch_id || "BRN001",
         member_id: member_id
       });
