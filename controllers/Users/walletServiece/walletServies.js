@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const TransactionModel = require("../../../models/Transaction/Transaction");
 const MemberModel = require("../../../models/Users/Member");
 const AddOnPackageModel = require("../../../models/Packages/AddOnPackage");
@@ -1252,7 +1253,7 @@ const getVendorWalletOverview = async (req, res) => {
     }
 
     const member = await MemberModel.findOne({
-      $or: [{ Member_id: memberId }, { member_id: memberId }]
+      $or: [{ Member_id: memberId }, { member_id: memberId }, { member_code: memberId }]
     }).lean();
     if (!member) {
       return res.status(404).json({ success: false, message: "Member not found" });
@@ -1265,13 +1266,18 @@ const getVendorWalletOverview = async (req, res) => {
 
     const possibleIds = Array.from(new Set([
       actualMemberId,
+      member.member_id,
+      member.member_code,
+      member.Member_code,
+      member.mobileno,
+      memberId,
       actualMemberId.replace('BMS', ''),
       `BMS${pad5}`,
       `BMS${pad6}`,
       pad5,
       pad6,
       !isNaN(numericPart) ? `BMS${numericPart}` : actualMemberId
-    ].filter(Boolean)));
+    ].filter(Boolean).map(v => String(v).trim())));
 
     // 1 & 2. Fetch add-on packages and member transactions in parallel with .lean()
     const primaryPkgAmount = parseFloat(member.package_value) || 0;
@@ -1672,7 +1678,7 @@ const getEarningWalletOverview = async (req, res) => {
     }
 
     const member = await MemberModel.findOne({
-      $or: [{ Member_id: memberId }, { member_id: memberId }]
+      $or: [{ Member_id: memberId }, { member_id: memberId }, { member_code: memberId }]
     }).lean();
     if (!member) {
       return res.status(404).json({ success: false, message: "Member not found" });
@@ -1685,13 +1691,18 @@ const getEarningWalletOverview = async (req, res) => {
 
     const possibleIds = Array.from(new Set([
       actualMemberId,
+      member.member_id,
+      member.member_code,
+      member.Member_code,
+      member.mobileno,
+      memberId,
       actualMemberId.replace('BMS', ''),
       `BMS${pad5}`,
       `BMS${pad6}`,
       pad5,
       pad6,
       !isNaN(numericPart) ? `BMS${numericPart}` : actualMemberId
-    ].filter(Boolean)));
+    ].filter(Boolean).map(v => String(v).trim())));
 
     const allTxs = await TransactionModel.find({
       member_id: { $in: possibleIds }
@@ -1961,16 +1972,34 @@ const earningWalletWithdraw = async (req, res) => {
     }
 
     const member = await MemberModel.findOne({
-      $or: [{ Member_id: memberId }, { member_id: memberId }]
+      $or: [{ Member_id: memberId }, { member_id: memberId }, { member_code: memberId }]
     });
     if (!member) {
       return res.status(404).json({ success: false, message: "Member not found" });
     }
 
     const actualMemberId = member.Member_id || memberId;
+    const numericPart = parseInt(actualMemberId.replace(/[^0-9]/g, ''), 10);
+    const pad5 = !isNaN(numericPart) ? String(numericPart).padStart(5, '0') : actualMemberId;
+    const pad6 = !isNaN(numericPart) ? String(numericPart).padStart(6, '0') : actualMemberId;
+
+    const possibleIds = Array.from(new Set([
+      actualMemberId,
+      member.member_id,
+      member.member_code,
+      member.Member_code,
+      member.mobileno,
+      memberId,
+      actualMemberId.replace('BMS', ''),
+      `BMS${pad5}`,
+      `BMS${pad6}`,
+      pad5,
+      pad6,
+      !isNaN(numericPart) ? `BMS${numericPart}` : actualMemberId
+    ].filter(Boolean).map(v => String(v).trim())));
 
     const allTxs = await TransactionModel.find({
-      member_id: actualMemberId
+      member_id: { $in: possibleIds }
     });
 
     const earningTxs = allTxs.filter(tx => {
@@ -2192,7 +2221,7 @@ const getProductLevelWalletOverview = async (req, res) => {
     }
 
     const member = await MemberModel.findOne({
-      $or: [{ Member_id: memberId }, { member_id: memberId }]
+      $or: [{ Member_id: memberId }, { member_id: memberId }, { member_code: memberId }]
     }).lean();
     if (!member) {
       return res.status(404).json({ success: false, message: "Member not found" });
@@ -2205,13 +2234,18 @@ const getProductLevelWalletOverview = async (req, res) => {
 
     const possibleIds = Array.from(new Set([
       actualMemberId,
+      member.member_id,
+      member.member_code,
+      member.Member_code,
+      member.mobileno,
+      memberId,
       actualMemberId.replace('BMS', ''),
       `BMS${pad5}`,
       `BMS${pad6}`,
       pad5,
       pad6,
       !isNaN(numericPart) ? `BMS${numericPart}` : actualMemberId
-    ].filter(Boolean)));
+    ].filter(Boolean).map(v => String(v).trim())));
 
     // Fetch member transactions and order-margin commissions in parallel with .lean()
     const [allTxs, marginCommissions] = await Promise.all([
@@ -2219,15 +2253,28 @@ const getProductLevelWalletOverview = async (req, res) => {
         member_id: { $in: possibleIds }
       }).sort({ createdAt: -1, transaction_date: -1 }).lean(),
       CommissionModel.find({
-        $or: [
-          { beneficiary_id: { $in: possibleIds } },
-          { userId: { $in: possibleIds } },
-          { user_id: { $in: possibleIds } },
-          { member_id: { $in: possibleIds } }
-        ],
-        account_type_id: { $ne: "MLM_LEVEL_INCOME" },
-        transaction_id: { $not: /^T-L-/i },
-        account_type: { $not: /referral|product level|level benefit|level bonus/i }
+        $and: [
+          {
+            $or: [
+              { beneficiary_id: { $in: possibleIds } },
+              
+              { userId: { $in: possibleIds } },
+              { user_id: { $in: possibleIds } },
+              { member_id: { $in: possibleIds } }
+            ]
+          },
+          {
+            $or: [
+              { source_type: "CUSTOMER" },
+              { account_type_id: "COMMISSION_MARGIN" },
+              {
+                account_type_id: { $ne: "MLM_LEVEL_INCOME" },
+                transaction_id: { $not: /^T-L-/i },
+                account_type: { $not: /referral|product level|level benefit|level bonus/i }
+              }
+            ]
+          }
+        ]
       }).sort({ createdAt: -1 }).lean()
     ]);
 
@@ -2269,8 +2316,79 @@ const getProductLevelWalletOverview = async (req, res) => {
       return (isOrderMarginIncome || isProductLevelWithdrawal) && !isExcluded;
     });
 
+    // Batch-lookup customer IDs (customerId / customer_id / userId) from ornate_auth.customers (fallback: current db customers)
+    const sourceIds = Array.from(
+      new Set(
+        marginCommissions
+          .map((c) => (c.source_id ? String(c.source_id).trim() : ""))
+          .filter(Boolean)
+      )
+    );
+    const customerLookup = new Map();
+    if (sourceIds.length > 0) {
+      const custQuery = {
+        $or: [
+          { mobileNumber: { $in: sourceIds } },
+          { phone: { $in: sourceIds } },
+          { username: { $in: sourceIds } },
+          { customerId: { $in: sourceIds } },
+          { customer_id: { $in: sourceIds } },
+          { userId: { $in: sourceIds } },
+        ],
+      };
+      const custProj = {
+        projection: {
+          customerId: 1,
+          customer_id: 1,
+          userId: 1,
+          fullName: 1,
+          name: 1,
+          mobileNumber: 1,
+          phone: 1,
+          username: 1,
+        },
+      };
+      let custDocs = [];
+      try {
+        const client = mongoose.connection.client;
+        if (client) {
+          custDocs = await client.db("ornate_auth").collection("customers").find(custQuery, custProj).toArray();
+        }
+      } catch (err) {
+        console.warn("⚠️ Customer lookup (ornate_auth.customers) failed:", err.message);
+      }
+      if (!custDocs || custDocs.length === 0) {
+        try {
+          const currentDb = mongoose.connection.db;
+          if (currentDb) {
+            custDocs = await currentDb.collection("customers").find(custQuery, custProj).toArray();
+          }
+        } catch (err) {
+          console.warn("⚠️ Customer lookup (currentDb.customers) failed:", err.message);
+        }
+      }
+      for (const c of custDocs || []) {
+        const realId = c.customerId || c.customer_id || c.userId || "";
+        const realName = c.fullName || c.name || "";
+        const keys = [c.mobileNumber, c.phone, c.username, c.customerId, c.customer_id, c.userId];
+        for (const k of keys) {
+          if (k) {
+            customerLookup.set(String(k).trim(), {
+              id: realId ? String(realId).trim() : "",
+              name: realName ? String(realName).trim() : "",
+            });
+          }
+        }
+      }
+    }
+
     const mappedCommissions = marginCommissions
       .filter(comm => {
+        const isCustomerOrMargin =
+          String(comm.source_type || "").toUpperCase() === "CUSTOMER" ||
+          comm.account_type_id === "COMMISSION_MARGIN";
+        if (isCustomerOrMargin) return true;
+
         const accType = (comm.account_type || "").toLowerCase();
         const txId = (comm.transaction_id || "");
         if (comm.account_type_id === "MLM_LEVEL_INCOME" || txId.startsWith("T-L-")) return false;
@@ -2283,6 +2401,13 @@ const getProductLevelWalletOverview = async (req, res) => {
       const commDate = comm.transaction_date || comm.credited_at || comm.createdAt || new Date();
       const commAmount = Number(comm.commission_amount || 0);
       const isCredited = String(comm.status || "").toUpperCase() === "CREDITED" || String(comm.status || "").toLowerCase() === "completed";
+      const isCustomerOrMargin =
+        String(comm.source_type || "").toUpperCase() === "CUSTOMER" ||
+        comm.account_type_id === "COMMISSION_MARGIN";
+      const srcKey = comm.source_id ? String(comm.source_id).trim() : "";
+      const matchedCust = srcKey ? customerLookup.get(srcKey) : null;
+      const resolvedCustId = matchedCust?.id || srcKey || comm.member_id || null;
+      const resolvedCustName = matchedCust?.name || comm.source_name || null;
 
       return {
         _id: comm._id,
@@ -2292,7 +2417,9 @@ const getProductLevelWalletOverview = async (req, res) => {
         createdAt: comm.createdAt || commDate,
         transaction_type: "Product Level Bonus (Order Margin)",
         benefit_type: "Product Level Bonus (Order Margin)",
-        description: "Product Level Bonus (Order Margin)",
+        description: isCustomerOrMargin
+          ? (comm.notes || "Product Level Bonus (Order Margin)")
+          : "Product Level Bonus (Order Margin)",
         gross_amount: commAmount,
         net_amount: commAmount,
         pw_credit: String(commAmount),
@@ -2304,7 +2431,12 @@ const getProductLevelWalletOverview = async (req, res) => {
         level: comm.level,
         order_id: comm.transaction_id,
         commission_rate: comm.commission_rate,
-        transaction_amount: comm.transaction_amount
+        transaction_amount: comm.transaction_amount,
+        related_member_id: resolvedCustId,
+        related_member_code: resolvedCustId,
+        related_member_name: resolvedCustName,
+        from_member_id: resolvedCustId,
+        from_member_name: resolvedCustName
       };
     });
 
@@ -2352,6 +2484,8 @@ const getProductLevelWalletOverview = async (req, res) => {
 
     const productLevelBalance = Math.max(0, totalIncome - completedWithdrawals - pendingWithdrawals);
 
+    const sanitizedTransactions = await sanitizeTxList(combinedTransactions);
+
     return res.status(200).json({
       success: true,
       data: {
@@ -2360,8 +2494,8 @@ const getProductLevelWalletOverview = async (req, res) => {
         totalIncome: totalIncome.toFixed(2),
         totalWithdrawal: completedWithdrawals.toFixed(2),
         pendingWithdrawals: pendingWithdrawals.toFixed(2),
-        transactionsCount: combinedTransactions.length,
-        transactions: combinedTransactions
+        transactionsCount: sanitizedTransactions.length,
+        transactions: sanitizedTransactions
       }
     });
   } catch (error) {
@@ -2392,16 +2526,34 @@ const productLevelWalletWithdraw = async (req, res) => {
     }
 
     const member = await MemberModel.findOne({
-      $or: [{ Member_id: memberId }, { member_id: memberId }]
+      $or: [{ Member_id: memberId }, { member_id: memberId }, { member_code: memberId }]
     });
     if (!member) {
       return res.status(404).json({ success: false, message: "Member not found" });
     }
 
     const actualMemberId = member.Member_id || memberId;
+    const numericPart = parseInt(actualMemberId.replace(/[^0-9]/g, ''), 10);
+    const pad5 = !isNaN(numericPart) ? String(numericPart).padStart(5, '0') : actualMemberId;
+    const pad6 = !isNaN(numericPart) ? String(numericPart).padStart(6, '0') : actualMemberId;
+
+    const possibleIds = Array.from(new Set([
+      actualMemberId,
+      member.member_id,
+      member.member_code,
+      member.Member_code,
+      member.mobileno,
+      memberId,
+      actualMemberId.replace('BMS', ''),
+      `BMS${pad5}`,
+      `BMS${pad6}`,
+      pad5,
+      pad6,
+      !isNaN(numericPart) ? `BMS${numericPart}` : actualMemberId
+    ].filter(Boolean).map(v => String(v).trim())));
 
     const allTxs = await TransactionModel.find({
-      member_id: actualMemberId
+      member_id: { $in: possibleIds }
     });
 
     const levelTxs = allTxs.filter(tx => {
@@ -2439,24 +2591,45 @@ const productLevelWalletWithdraw = async (req, res) => {
     });
 
     const marginCommissionsForWithdraw = await CommissionModel.find({
-      $or: [
-        { beneficiary_id: actualMemberId },
-        { userId: actualMemberId },
-        { user_id: actualMemberId }
-      ],
-      account_type_id: { $ne: "MLM_LEVEL_INCOME" },
-      transaction_id: { $not: /^T-L-/i },
-      account_type: { $not: /referral|product level|level benefit|level bonus/i }
+      $and: [
+        {
+          $or: [
+            { beneficiary_id: { $in: possibleIds } },
+            { userId: { $in: possibleIds } },
+            { user_id: { $in: possibleIds } },
+            { member_id: { $in: possibleIds } }
+          ]
+        },
+        {
+          $or: [
+            { source_type: "CUSTOMER" },
+            { account_type_id: "COMMISSION_MARGIN" },
+            {
+              account_type_id: { $ne: "MLM_LEVEL_INCOME" },
+              transaction_id: { $not: /^T-L-/i },
+              account_type: { $not: /referral|product level|level benefit|level bonus/i }
+            }
+          ]
+        }
+      ]
     });
     const totalCommissionIncomeForWithdraw = marginCommissionsForWithdraw
       .filter(c => {
+        const isCustomerOrMargin =
+          String(c.source_type || "").toUpperCase() === "CUSTOMER" ||
+          c.account_type_id === "COMMISSION_MARGIN";
+        const isCompletedOrCredited =
+          String(c.status || "").toUpperCase() === "CREDITED" ||
+          String(c.status || "").toLowerCase() === "completed";
+        if (isCustomerOrMargin) return isCompletedOrCredited;
+
         const accType = (c.account_type || "").toLowerCase();
         const txId = (c.transaction_id || "");
         if (c.account_type_id === "MLM_LEVEL_INCOME" || txId.startsWith("T-L-")) return false;
         if (accType.includes("referral") || (accType.includes("product level") && !accType.includes("order margin"))) {
           return false;
         }
-        return String(c.status || "").toUpperCase() === "CREDITED" || String(c.status || "").toLowerCase() === "completed";
+        return isCompletedOrCredited;
       })
       .reduce((acc, c) => acc + (parseFloat(c.commission_amount) || 0), 0);
 

@@ -479,7 +479,7 @@ const getROISummary = async (req, res) => {
     const todayStr = new Date().toISOString().split('T')[0];
 
     // Execute ROI summary aggregations & contract count in parallel
-    const [totalROIResult, todaysPayoutsResult, activeContractsCount] = await Promise.all([
+    const [totalROIResult, todaysPayoutsResult, activeContractsCount, productLevelCommResult, productLevelTxCreditResult, productLevelWithdrawResult] = await Promise.all([
       TransactionModel.aggregate([
         { $match: { transaction_type: "ROI Payout", status: "Completed" } },
         { $group: { _id: null, total: { $sum: { $toDouble: "$ew_credit" } } } }
@@ -497,12 +497,79 @@ const getROISummary = async (req, res) => {
       MemberModel.countDocuments({
         status: "active",
         roi_status: "Active"
-      })
+      }),
+      CommissionModel.aggregate([
+        {
+          $match: {
+            status: { $in: ["CREDITED", "Completed"] },
+            beneficiary_type: { $ne: "CUSTOMER" },
+            $or: [
+              { source_type: "CUSTOMER" },
+              { account_type_id: "COMMISSION_MARGIN" },
+              {
+                account_type_id: { $ne: "MLM_LEVEL_INCOME" },
+                transaction_id: { $not: /^T-L-/i },
+                account_type: { $not: /referral|product level|level benefit|level bonus/i }
+              }
+            ]
+          }
+        },
+        { $group: { _id: null, total: { $sum: "$commission_amount" } } }
+      ]),
+      TransactionModel.aggregate([
+        {
+          $match: {
+            status: "Completed",
+            $or: [
+              { transaction_type: /product level bonus \(order margin\)|order margin/i },
+              { description: /product level bonus \(order margin\)|order margin/i }
+            ]
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            total: {
+              $sum: {
+                $add: [
+                  { $convert: { input: "$pw_credit", to: "double", onError: 0, onNull: 0 } },
+                  { $convert: { input: "$gross_amount", to: "double", onError: 0, onNull: 0 } }
+                ]
+              }
+            }
+          }
+        }
+      ]),
+      TransactionModel.aggregate([
+        {
+          $match: {
+            status: { $in: ["Completed", "Pending", "Processing"] },
+            $or: [
+              { transaction_type: /product level withdrawal/i },
+              { $and: [{ description: /product level/i }, { description: /withdrawal/i }] }
+            ]
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            total: {
+              $sum: {
+                $convert: { input: { $ifNull: ["$gross_amount", "$ew_debit"] }, to: "double", onError: 0, onNull: 0 }
+              }
+            }
+          }
+        }
+      ])
     ]);
 
     const totalROIDistributed = totalROIResult[0]?.total || 0;
     const todaysTotal = todaysPayoutsResult[0]?.total || 0;
     const todaysCount = todaysPayoutsResult[0]?.count || 0;
+    const totalProductLevelIncome =
+      (productLevelCommResult[0]?.total || 0) + (productLevelTxCreditResult[0]?.total || 0);
+    const totalProductLevelWithdrawn = productLevelWithdrawResult[0]?.total || 0;
+    const totalProductLevelBalance = Math.max(0, totalProductLevelIncome - totalProductLevelWithdrawn);
 
     return res.status(200).json({
       success: true,
@@ -511,6 +578,7 @@ const getROISummary = async (req, res) => {
         todaysTotal,
         todaysCount,
         activeContractsCount,
+        totalProductLevelBalance,
         lastUpdated: new Date().toISOString()
       }
     });
