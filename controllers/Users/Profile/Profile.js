@@ -81,11 +81,6 @@ const getMemberDetails = async (req, res) => {
           }
         },
         {
-          $project: {
-            password: 0
-          }
-        },
-        {
           $sort: { createdAt: -1 } // Optional: Keep recent members at top
         }
       ]);
