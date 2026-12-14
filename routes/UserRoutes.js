@@ -7,7 +7,7 @@ const {
   activateMemberPackage,
 } = require("../controllers/Users/Profile/Profile");
 const { getSponsers, checkSponsorReward } = require("../controllers/Users/Sponser/sponser");
-const { getMultiLevelSponsorship } = require("../controllers/Users/Sponser/multiLevelSponsorship");
+const { getMultiLevelSponsorship, getUserDownlineHierarchy } = require("../controllers/Users/Sponser/multiLevelSponsorship");
 const { createTicket, getTickets } = require("../controllers/Users/Ticket/TicketConntroller");
 const Authenticated = require("../middlewares/auth");
 const {  triggerMLMCommissions, getMemberCommissionSummary, getDailyPayout, climeRewardLoan, repaymentLoan, getROIBenefits, triggerUserROI, getLevelRoiSchedules, cleanDuplicateReferralBonus, syncAllMissingCommissions } = require("../controllers/Users/Payout/PayoutController");
@@ -44,6 +44,7 @@ router.get("/sponser/:memberId", Authenticated, getSponsers);
 router.get("/sponsers/:memberId", Authenticated, getSponsers);
 router.get("/sponser-tree/:id", Authenticated, getMultiLevelSponsorship);
 router.get("/multi-level-sponsors", Authenticated, getMultiLevelSponsorship);
+router.get("/downline-hierarchy", Authenticated, getUserDownlineHierarchy);
 router.get("/upline-tree/:id", Authenticated, getUplineTree);
 router.get("/check-sponsor-reward/:memberId", Authenticated, checkSponsorReward);
 router.get("/check-sponsor-reward", Authenticated, checkSponsorReward);
