@@ -100,7 +100,8 @@ const getWalletOverview = async (req, res) => {
       `BMS${pad6}`,
       pad5,
       pad6,
-      `BMS${numericPart}`
+      `BMS${numericPart}`,
+      ...(member.member_code ? [String(member.member_code)] : [])
     ];
 
     const [transactions, marginCommissionsForOverview, addonPackages] = await Promise.all([
@@ -118,9 +119,9 @@ const getWalletOverview = async (req, res) => {
         account_type: { $not: /referral|product level|level benefit|level bonus/i }
       }).lean(),
       AddOnPackageModel.find({
-        member_id: actualMemberId,
+        member_id: { $in: possibleIds },
         request_id: { $ne: 'PRIMARY' }
-      }).select("amount").lean()
+      }).select("amount package_id request_id approved_at createdAt admin_id member_id").lean()
     ]);
 
     // === TOP UP WALLET (completely separate) ===
@@ -484,8 +485,8 @@ const getWalletOverview = async (req, res) => {
           outstandingLoan: Math.max(0, netLoanBalance).toFixed(2),
           loanTransactionsCount: loanTransactions.length
         },
-        transactions: await sanitizeTxList(
-          nonLoanTransactions.filter(tx => {
+        transactions: await sanitizeTxList((() => {
+          const baseDepositTxs = nonLoanTransactions.filter(tx => {
             const txType = (tx.transaction_type || "").toLowerCase();
             const desc = (tx.description || "").toLowerCase();
             const benefit = (tx.benefit_type || "").toLowerCase();
@@ -531,8 +532,65 @@ const getWalletOverview = async (req, res) => {
             );
 
             return isDeposit;
-          }).sort((a, b) => new Date(b.transaction_date) - new Date(a.transaction_date))
-        ),
+          });
+
+          const synthesizedDeposits = [...baseDepositTxs];
+
+          if (primaryAmount > 0) {
+            const hasPrimaryTx = baseDepositTxs.some(tx => {
+              const desc = (tx.description || "").toLowerCase();
+              const txType = (tx.transaction_type || "").toLowerCase();
+              return desc.includes("primary") || txType.includes("package deposit") || (member.tx_no && tx.reference_no === member.tx_no);
+            });
+            if (!hasPrimaryTx) {
+              synthesizedDeposits.push({
+                _id: `primary-${actualMemberId}`,
+                transaction_id: member.receipt_no || member.tx_no || `PKG-${actualMemberId}`,
+                tx_no: member.tx_no || member.receipt_no || `PKG-${actualMemberId}`,
+                transaction_date: member.approved_at || member.Date_of_joining || member.createdAt || new Date().toISOString(),
+                createdAt: member.approved_at || member.createdAt || new Date().toISOString(),
+                member_id: actualMemberId,
+                member_code: member.member_code,
+                Name: member.Name,
+                transaction_type: "Package Deposit",
+                description: `Primary Vendor Package Activated (₹${primaryAmount.toLocaleString("en-IN")})`,
+                ew_credit: String(primaryAmount),
+                ew_debit: "0",
+                net_amount: String(primaryAmount),
+                status: "Completed"
+              });
+            }
+          }
+
+          addonPackages.forEach(pkg => {
+            const pkgAmt = parseFloat(pkg.amount) || 0;
+            if (pkgAmt <= 0) return;
+            const alreadyInTx = baseDepositTxs.some(tx =>
+              (pkg.request_id && (tx.reference_no === pkg.request_id || tx.transaction_id === pkg.request_id)) ||
+              (pkg.package_id && tx.transaction_id === pkg.package_id)
+            );
+            if (!alreadyInTx) {
+              synthesizedDeposits.push({
+                _id: `addon-${pkg._id}`,
+                transaction_id: pkg.package_id || pkg.request_id || String(pkg._id),
+                tx_no: pkg.request_id || pkg.package_id,
+                transaction_date: pkg.approved_at || pkg.createdAt || new Date().toISOString(),
+                createdAt: pkg.approved_at || pkg.createdAt || new Date().toISOString(),
+                member_id: pkg.member_id || actualMemberId,
+                member_code: member.member_code,
+                Name: member.Name,
+                transaction_type: "Add-On Deposit",
+                description: `Add-On Package Activated (${pkg.admin_id === "ADMIN_DIRECT" ? "Admin Direct" : "Approved"}) - ₹${pkgAmt.toLocaleString("en-IN")}`,
+                ew_credit: String(pkgAmt),
+                ew_debit: "0",
+                net_amount: String(pkgAmt),
+                status: "Completed"
+              });
+            }
+          });
+
+          return synthesizedDeposits.sort((a, b) => new Date(b.transaction_date || b.createdAt) - new Date(a.transaction_date || a.createdAt));
+        })()),
         calculation: {
           formula: "Available Balance = Sum of All Credits - Sum of All Debits (excluding loan and top-up transactions)",
           breakdown: `₹${completedAndPendingTx.reduce((acc, tx) => acc + (parseFloat(tx.ew_credit) || 0), 0).toFixed(2)} - ₹${completedAndPendingTx.reduce((acc, tx) => acc + (parseFloat(tx.ew_debit) || 0), 0).toFixed(2)} = ₹${Math.max(0, availableBalance).toFixed(2)}`,
