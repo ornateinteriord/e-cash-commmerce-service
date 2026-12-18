@@ -1391,7 +1391,13 @@ const getVendorWalletOverview = async (req, res) => {
       const desc = String(tx.description || "");
       const txType = (tx.transaction_type || "").toLowerCase();
       const txId = String(tx.transaction_id || "");
-      const isPackage = (
+      const isDailyPayout = (
+        txType.includes("daily incentive") ||
+        desc.toLowerCase().includes("daily incentive") ||
+        txType.includes("level daily roi") ||
+        txId.startsWith("DI_")
+      );
+      const isPackage = !isDailyPayout && (
         desc.toLowerCase().includes("package activation") ||
         desc.toLowerCase().includes("day 0") ||
         desc.toLowerCase().includes("primary package") ||
@@ -1456,7 +1462,13 @@ const getVendorWalletOverview = async (req, res) => {
         const txType = (tx.transaction_type || "").toLowerCase();
         const desc = (tx.description || "").toLowerCase();
         const txId = String(tx.transaction_id || "");
-        const isPackage = (
+        const isDailyPayout = (
+          txType.includes("daily incentive") ||
+          desc.includes("daily incentive") ||
+          txType.includes("level daily roi") ||
+          txId.startsWith("DI_")
+        );
+        const isPackage = !isDailyPayout && (
           desc.includes("package activation") ||
           desc.includes("day 0") ||
           desc.includes("primary package") ||
@@ -1610,7 +1622,13 @@ const vendorWalletWithdraw = async (req, res) => {
       const txType = (tx.transaction_type || "").toLowerCase();
       const desc = (tx.description || "").toLowerCase();
       const txId = String(tx.transaction_id || "");
-      const isPackage = (
+      const isDailyPayout = (
+        txType.includes("daily incentive") ||
+        desc.includes("daily incentive") ||
+        txType.includes("level daily roi") ||
+        txId.startsWith("DI_")
+      );
+      const isPackage = !isDailyPayout && (
         desc.includes("package activation") ||
         desc.includes("day 0") ||
         desc.includes("primary package") ||
@@ -1905,7 +1923,13 @@ const getEarningWalletOverview = async (req, res) => {
         const txType = (tx.transaction_type || "").toLowerCase();
         const desc = (tx.description || "").toLowerCase();
         const txId = String(tx.transaction_id || "");
-        const isPackage = (
+        const isDailyPayout = (
+          txType.includes("daily incentive") ||
+          desc.includes("daily incentive") ||
+          txType.includes("level daily roi") ||
+          txId.startsWith("DI_")
+        );
+        const isPackage = !isDailyPayout && (
           desc.includes("package activation") ||
           desc.includes("day 0") ||
           desc.includes("primary package") ||
