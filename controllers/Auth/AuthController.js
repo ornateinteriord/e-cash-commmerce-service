@@ -89,6 +89,10 @@ const signup = async (req, res) => {
     let sponsor = null;
     const resolvedSponsorId = String(sponsorId || otherDetails.sponsor_id || otherDetails.Sponsor_code || otherDetails.introducer || "").trim();
 
+    if (!resolvedSponsorId) {
+      return res.status(400).json({ success: false, message: "Sponsor ID / Code is required to create a vendor." });
+    }
+
     if (resolvedSponsorId) {
       if (resolvedSponsorId === memberId || (mobileNumber && resolvedSponsorId === mobileNumber)) {
         return res.status(400).json({ success: false, message: "You cannot sponsor yourself. Please enter a valid sponsor ID." });

@@ -411,9 +411,9 @@ const buyPackageDirectly = async (req, res) => {
       return res.status(404).json({ success: false, message: "Target member not found" });
     }
 
-    // 0. Re-top up Rule: Allow same package or higher package. Do NOT allow below current package.
+    // 0. Re-top up Rule: Allow same package or higher package for self re-topup; Admin direct add-on can use any custom amount >= ₹100.
     const currentPkg = Number(targetMember.package_value) || 0;
-    if (currentPkg > 0 && Number(requested_amount) < currentPkg) {
+    if (!isAdminOverride && currentPkg > 0 && Number(requested_amount) < currentPkg) {
       return res.status(400).json({
         success: false,
         message: `Re-top up amount (₹${requested_amount}) cannot be lower than your current package (₹${currentPkg}). Please select the same or a higher package.`
