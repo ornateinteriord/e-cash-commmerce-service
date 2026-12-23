@@ -426,6 +426,11 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
             }
         }
 
+        const lroiTxDocs = [];
+        const lroiPayoutDocs = [];
+        const lroiWalletIncMap = new Map();
+        const lroiScheduleBulkOps = [];
+
         for (const { schedule, daysToProcess, targetDays } of schedulePlans) {
             try {
                 let currentCount = schedule.payout_count || 0;
@@ -443,13 +448,21 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                 const sourceVendor = lroiMemberMap.get(schedule.from_member_id);
                 const sourceCode = schedule.from_member_code || sourceVendor?.member_code || schedule.from_member_id;
 
+                let scheduleUpdated = false;
+                let latestPayoutDate = schedule.last_payout_date || null;
+                let latestSyncedDate = null;
+                let isScheduleDone = false;
+
                 for (const payoutDate of daysToProcess) {
                     const remainingAllowed = Math.max(0, totalTarget - currentPaid);
                     if (remainingAllowed <= 0) {
-                        await LevelRoiScheduleModel.updateOne(
-                            { schedule_id: schedule.schedule_id },
-                            { $set: { status: "Completed" } }
-                        );
+                        isScheduleDone = true;
+                        lroiScheduleBulkOps.push({
+                            updateOne: {
+                                filter: { schedule_id: schedule.schedule_id },
+                                update: { $set: { status: "Completed" } }
+                            }
+                        });
                         break;
                     }
 
@@ -460,19 +473,16 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                     const lroiKey = `${schedule.sponsor_id}:${schedule.from_member_id}:${schedule.level}:${payoutDate}`;
                     if (existingLroiKeySet.has(lroiKey)) {
                         console.log(`⚠️ [Level Daily ROI] Payout already recorded for ${schedule.sponsor_id} from ${schedule.from_member_id} on ${payoutDate}. Skipping duplicate.`);
-                        await LevelRoiScheduleModel.updateOne(
-                            { schedule_id: schedule.schedule_id },
-                            { $set: { last_payout_date: payoutDate } }
-                        );
+                        latestSyncedDate = payoutDate;
                         continue;
                     }
                     existingLroiKeySet.add(lroiKey);
 
-                    const txId = `LROI_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+                    const txId = `LROI_${Date.now()}_${lroiTxDocs.length}_${Math.floor(Math.random() * 10000)}`;
                     const descText = `Level ${schedule.level} Vendor Level Benefits (₹${actualDaily}/day) - Day ${newCount}/${targetDays} from Vendor ${sourceCode}`;
 
-                    // 1. Create Transaction (vw_credit sale value / vendor wallet balance)
-                    const levelRoiTx = new TransactionModel({
+                    // 1. Queue Transaction (vw_credit sale value / vendor wallet balance)
+                    lroiTxDocs.push({
                         transaction_id: txId,
                         transaction_date: payoutDate,
                         member_id: schedule.sponsor_id,
@@ -492,9 +502,9 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                         reference_no: schedule.schedule_id
                     });
 
-                    // 2. Create Payout record
-                    const payoutRecord = new PayoutModel({
-                        payout_id: Date.now() + Math.floor(Math.random() * 1000),
+                    // 2. Queue Payout record
+                    lroiPayoutDocs.push({
+                        payout_id: Date.now() + lroiPayoutDocs.length * 1000 + Math.floor(Math.random() * 1000),
                         date: moment(payoutDate, "YYYY-MM-DD").toDate(),
                         memberId: schedule.sponsor_id,
                         payout_type: `Level ${schedule.level} Vendor Level Benefits (100 Days)`,
@@ -509,38 +519,73 @@ const processDailyROI = async (targetMemberId = null, customToday = null) => {
                         description: descText
                     });
 
-                    await Promise.all([levelRoiTx.save(), payoutRecord.save()]);
-
-                    // 3. Update Sponsor Sale Value Wallet (vendor_wallet) Balance
-                    await MemberModel.updateOne(
-                        { $or: [{ Member_id: schedule.sponsor_id }, { member_id: schedule.sponsor_id }] },
-                        { $inc: { vendor_wallet: actualDaily } }
+                    // 3. Aggregate Sponsor Sale Value Wallet (vendor_wallet) increment
+                    lroiWalletIncMap.set(
+                        schedule.sponsor_id,
+                        Math.round(((lroiWalletIncMap.get(schedule.sponsor_id) || 0) + actualDaily) * 100) / 100
                     );
 
                     currentPaid += actualDaily;
                     currentCount = newCount;
+                    latestPayoutDate = payoutDate;
+                    scheduleUpdated = true;
                     levelRoiProcessedCount++;
                     processedCount++;
 
-                    // 4. Update Schedule
-                    const isScheduleDone = currentCount >= targetDays || currentPaid >= totalTarget;
-                    await LevelRoiScheduleModel.updateOne(
-                        { schedule_id: schedule.schedule_id },
-                        {
-                            $set: {
-                                payout_count: currentCount,
-                                total_paid: Math.round(currentPaid * 100) / 100,
-                                last_payout_date: payoutDate,
-                                status: isScheduleDone ? "Completed" : "Active"
-                            }
-                        }
-                    );
-
+                    isScheduleDone = currentCount >= targetDays || currentPaid >= totalTarget;
                     if (isScheduleDone) break;
                 }
+
+                // 4. Queue Schedule update once per schedule
+                if (scheduleUpdated) {
+                    lroiScheduleBulkOps.push({
+                        updateOne: {
+                            filter: { schedule_id: schedule.schedule_id },
+                            update: {
+                                $set: {
+                                    payout_count: currentCount,
+                                    total_paid: Math.round(currentPaid * 100) / 100,
+                                    last_payout_date: latestPayoutDate,
+                                    status: isScheduleDone ? "Completed" : "Active"
+                                }
+                            }
+                        }
+                    });
+                } else if (latestSyncedDate) {
+                    lroiScheduleBulkOps.push({
+                        updateOne: {
+                            filter: { schedule_id: schedule.schedule_id },
+                            update: { $set: { last_payout_date: latestSyncedDate } }
+                        }
+                    });
+                }
             } catch (scheduleErr) {
-                console.error(`❌ [Level Daily ROI] Error processing schedule ${schedule.schedule_id}:`, scheduleErr.message);
+                console.error(`❌ [Level Daily ROI] Error preparing schedule ${schedule.schedule_id}:`, scheduleErr.message);
             }
+        }
+
+        // Flush all Level Daily ROI DB writes in bulk
+        const lroiWriteTasks = [];
+        if (lroiTxDocs.length > 0) {
+            lroiWriteTasks.push(TransactionModel.insertMany(lroiTxDocs, { ordered: false }));
+        }
+        if (lroiPayoutDocs.length > 0) {
+            lroiWriteTasks.push(PayoutModel.insertMany(lroiPayoutDocs, { ordered: false }));
+        }
+        if (lroiWalletIncMap.size > 0) {
+            const memberBulkOps = Array.from(lroiWalletIncMap.entries()).map(([sponsorId, incAmount]) => ({
+                updateOne: {
+                    filter: { $or: [{ Member_id: sponsorId }, { member_id: sponsorId }] },
+                    update: { $inc: { vendor_wallet: incAmount } }
+                }
+            }));
+            lroiWriteTasks.push(MemberModel.bulkWrite(memberBulkOps, { ordered: false }));
+        }
+        if (lroiScheduleBulkOps.length > 0) {
+            lroiWriteTasks.push(LevelRoiScheduleModel.bulkWrite(lroiScheduleBulkOps, { ordered: false }));
+        }
+        if (lroiWriteTasks.length > 0) {
+            await Promise.all(lroiWriteTasks);
         }
 
         console.log(`🎉 [Daily Incentive] Completed processing: ${processedCount} payouts (${baseProcessedCount} primary, ${addonProcessedCount} addon, ${levelRoiProcessedCount} level ROI).`);
