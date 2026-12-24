@@ -70,9 +70,14 @@ const signup = async (req, res) => {
     //   return res.status(400).json({ success: false, message: "Email already in use" });
     // }
 
-    const mobileNumber = (otherDetails.mobileno || otherDetails.mobile || "").trim();
-    // User ID is the mobile number
-    const memberId = mobileNumber || await generateUniqueMemberId();
+    const rawMobile = String(otherDetails.mobileno || otherDetails.mobile || "").replace(/\s+/g, "");
+    const mobileDigits = rawMobile.replace(/\D/g, "");
+    const mobileNumber = mobileDigits.length > 10 && mobileDigits.startsWith("91") ? mobileDigits.slice(-10) : mobileDigits;
+    if (!/^\d{10}$/.test(mobileNumber)) {
+      return res.status(400).json({ success: false, message: "Mobile number must be exactly 10 digits with no spaces." });
+    }
+    // User ID is the 10-digit mobile number
+    const memberId = mobileNumber;
     const memberCode = await generateMemberCode();
 
     const existingMember = await MemberModel.findOne({
