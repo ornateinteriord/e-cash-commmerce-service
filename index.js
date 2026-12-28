@@ -1,3 +1,9 @@
+// Polyfill SlowBuffer for Node 24+ (used by buffer-equal-constant-time via jsonwebtoken/firebase-admin)
+const bufferMod = require("buffer");
+if (!bufferMod.SlowBuffer) {
+  bufferMod.SlowBuffer = bufferMod.Buffer;
+}
+
 // ====================== Imports ======================
 const express = require("express");
 const http = require("http");
