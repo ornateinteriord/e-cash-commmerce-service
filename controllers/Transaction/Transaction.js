@@ -155,9 +155,8 @@ const getTransactionDetails = async (req, res) => {
             related_member: 0,
             extracted_related_id: 0
           }
-        },
-        { $sort: { createdAt: -1, transaction_date: -1 } } // Sort by date descending
-      ]),
+        }
+      ]).allowDiskUse(true),
       TransactionModel.findOne({
         member_id: loggedInMemberId,
         transaction_type: 'Loan Repayment',
@@ -183,6 +182,16 @@ const getTransactionDetails = async (req, res) => {
     const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     const currentDayName = dayNames[dayOfWeek];
     const enabledDays = "Saturday";
+
+    // Sort in Node.js to avoid MongoDB 32 MB in-memory sort limit (especially on Atlas M0)
+    transactions.sort((a, b) => {
+      const ca = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const cb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      if (cb !== ca) return cb - ca;
+      const da = a.transaction_date ? new Date(a.transaction_date).getTime() : 0;
+      const db = b.transaction_date ? new Date(b.transaction_date).getTime() : 0;
+      return db - da;
+    });
 
     // Batch-enrich descriptions, vendor codes, and source vendor names
     const sanitizedTransactions = await sanitizeTxList(transactions);
