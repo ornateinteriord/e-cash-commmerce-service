@@ -86,7 +86,10 @@ TransactionSchema.index({ status: 1, createdAt: -1 });
 TransactionSchema.index({ status: 1, transaction_type: 1, createdAt: -1 });
 TransactionSchema.index({ member_id: 1, status: 1, createdAt: -1 });
 TransactionSchema.index({ member_id: 1, transaction_type: 1, status: 1 });
-TransactionSchema.index({ transaction_id: 1 });
+TransactionSchema.index({ transaction_type: 1, transaction_date: -1, createdAt: -1 });
+TransactionSchema.index({ member_id: 1, transaction_type: 1, transaction_date: -1, createdAt: -1 });
+TransactionSchema.index({ related_member_id: 1 });
+TransactionSchema.index({ createdAt: -1 });
 
 const TransactionModel = mongoose.model("transaction_tbl", TransactionSchema);
 module.exports = TransactionModel;

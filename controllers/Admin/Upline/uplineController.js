@@ -1,6 +1,9 @@
 const mongoose = require("mongoose");
 const MemberModel = require("../../../models/Users/Member");
 
+const UPLINE_SELECT_FIELDS =
+  "Member_id member_id member_code Name name mobileno contactno email sponsor_id Sponsor_code Sponsor_name introducer token tokens level status Date_of_joining createdAt";
+
 /**
  * Traverses upline sponsors for a vendor in MemberModel (vendor_tbl)
  */
@@ -9,19 +12,17 @@ const findVendorUplines = async (startIdentifier, maxLevels = 20) => {
   const visited = new Set();
   let currentId = String(startIdentifier).trim();
 
+  let currentVendor = await MemberModel.findOne({
+    $or: [
+      { Member_id: currentId },
+      { member_id: currentId },
+      { member_code: currentId },
+      { mobileno: currentId }
+    ]
+  }).select(UPLINE_SELECT_FIELDS).lean();
+
   let level = 1;
-  while (level <= maxLevels) {
-    const currentVendor = await MemberModel.findOne({
-      $or: [
-        { Member_id: currentId },
-        { member_id: currentId },
-        { member_code: currentId },
-        { mobileno: currentId }
-      ]
-    });
-
-    if (!currentVendor) break;
-
+  while (level <= maxLevels && currentVendor) {
     const sponsorIdentifier = currentVendor.sponsor_id || currentVendor.Sponsor_code || currentVendor.introducer;
     if (!sponsorIdentifier || String(sponsorIdentifier) === String(currentId)) {
       break;
@@ -34,7 +35,7 @@ const findVendorUplines = async (startIdentifier, maxLevels = 20) => {
         { member_code: sponsorIdentifier },
         { mobileno: sponsorIdentifier }
       ]
-    });
+    }).select(UPLINE_SELECT_FIELDS).lean();
 
     if (!sponsor) {
       // Direct raw record fallback
@@ -75,6 +76,7 @@ const findVendorUplines = async (startIdentifier, maxLevels = 20) => {
       date_joined: sponsor.Date_of_joining || sponsor.createdAt
     });
 
+    currentVendor = sponsor;
     currentId = actualSponsorId;
   }
 

@@ -32,4 +32,8 @@ const LevelRoiScheduleSchema = new mongoose.Schema(
   { timestamps: true, collection: "level_roi_schedules" }
 );
 
+LevelRoiScheduleSchema.index({ sponsor_id: 1, createdAt: -1 });
+LevelRoiScheduleSchema.index({ status: 1, last_payout_date: 1 });
+LevelRoiScheduleSchema.index({ createdAt: -1 });
+
 module.exports = mongoose.model("LevelRoiSchedule", LevelRoiScheduleSchema);

@@ -284,19 +284,19 @@ const getMemberCommissionSummary = async (req, res) => {
       return res.status(400).json({ success: false, message: "Member ID is required" });
     }
 
-    // Get member from MemberModel
-    const member = await MemberModel.findOne({
-      $or: [{ Member_id: member_id }, { member_id: member_id }]
-    });
-
-    // Get all payouts and transactions for the member
-    const payouts = await PayoutModel.find({
-      $or: [{ memberId: member_id }, { sponsor_id: member_id }]
-    }).sort({ createdAt: -1 });
-
-    const transactions = await TransactionModel.find({
-      $or: [{ member_id: member_id }]
-    }).sort({ createdAt: -1 });
+    // Fetch member, payouts, transactions, and upline tree in parallel with .lean()
+    const [member, payouts, transactions, uplineTree] = await Promise.all([
+      MemberModel.findOne({
+        $or: [{ Member_id: member_id }, { member_id: member_id }]
+      }).lean(),
+      PayoutModel.find({
+        $or: [{ memberId: member_id }, { sponsor_id: member_id }]
+      }).sort({ createdAt: -1 }).lean(),
+      TransactionModel.find({
+        member_id: member_id
+      }).sort({ createdAt: -1 }).lean(),
+      getUplineTree(member_id, 7)
+    ]);
 
     // Calculate level earnings from payouts
     const levelEarnings = {};
@@ -315,9 +315,6 @@ const getMemberCommissionSummary = async (req, res) => {
         rate: `${rate}%`,
       };
     }
-
-    // Get upline tree
-    const uplineTree = await getUplineTree(member_id, 7);
 
     return res.json({
       success: true,
@@ -381,14 +378,36 @@ const getDailyPayout = async (req, res) => {
       }
     }
 
+    const dailyOnly = String(req.query?.daily_only || "").toLowerCase() === "true";
+
+    const typeFilter = dailyOnly
+      ? {
+          $and: [
+            {
+              $or: [
+                { transaction_type: { $in: ["Daily Incentive", "Single Level Income", "Single Leg Income", "Single Line Income", "ROI Payout"] } },
+                { description: { $regex: /daily incentive/i } }
+              ]
+            },
+            { transaction_id: { $not: /^ACT-P-/ } },
+            { description: { $not: /package activation|day 0\/|level daily roi|vendor level benefit/i } }
+          ]
+        }
+      : {
+          $or: [
+            { transaction_type: { $in: ["Daily Incentive", "Single Level Income", "Single Leg Income", "Single Line Income", "ROI Payout", "Level Daily ROI"] } },
+            { description: { $regex: /daily incentive|level daily roi/i } }
+          ]
+        };
+
     // Filter for Daily Incentive and Single Level / Line Income payouts
     const rawTransactions = await TransactionModel.find({
       ...query,
-      $or: [
-        { transaction_type: { $in: ["Daily Incentive", "Single Level Income", "Single Leg Income", "Single Line Income", "ROI Payout", "Level Daily ROI"] } },
-        { description: { $regex: /daily incentive|level daily roi/i } }
-      ]
-    }).sort({ transaction_date: -1, createdAt: -1 }).lean();
+      ...typeFilter
+    })
+      .select("transaction_id transaction_date member_id Name mobileno transaction_type ew_credit vw_credit status level related_member_id related_member_name reference_no description benefit_type createdAt member_code related_member_code")
+      .sort({ transaction_date: -1, createdAt: -1 })
+      .lean();
 
     const transactions = await sanitizeTxList(rawTransactions);
 
@@ -456,7 +475,10 @@ const getROIBenefits = async (req, res) => {
     const rawTransactions = await TransactionModel.find({
       ...query,
       transaction_type: { $in: ["ROI Level Benefit", "Level Daily ROI"] },
-    }).sort({ transaction_date: -1, createdAt: -1 }).lean();
+    })
+      .select("transaction_id transaction_date member_id Name mobileno transaction_type ew_credit status level related_member_id related_member_name reference_no description benefit_type createdAt member_code related_member_code")
+      .sort({ transaction_date: -1, createdAt: -1 })
+      .lean();
 
     const transactions = await sanitizeTxList(rawTransactions);
 

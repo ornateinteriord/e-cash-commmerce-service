@@ -19,5 +19,10 @@ const payoutSchema = new mongoose.Schema(
   { timestamps: true, collection: "payouts" }
 );
 
+payoutSchema.index({ memberId: 1, createdAt: -1 });
+payoutSchema.index({ sponsor_id: 1, createdAt: -1 });
+payoutSchema.index({ ref_no: 1 });
+payoutSchema.index({ payout_id: 1 });
+
 const PayoutModel = mongoose.model("Payout", payoutSchema);
 module.exports = PayoutModel;

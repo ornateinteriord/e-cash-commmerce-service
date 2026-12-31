@@ -56,34 +56,35 @@ const getMemberDetails = async (req, res) => {
 
     // If an Admin account itself was fetched (and no specific member param was requested)
     if (foundUser instanceof AdminModel && (!requestedParam || requestedParam === String(foundUser._id))) {
-      const members = await MemberModel.aggregate([
-        {
-          $lookup: {
-            from: "add_on_package_tbl",
-            localField: "Member_id",
-            foreignField: "member_id",
-            pipeline: [
-              { $project: { package_id: 1, amount: 1, _id: 0 } }
-            ],
-            as: "addons"
+      const [rawMembers, addonGroups] = await Promise.all([
+        MemberModel.find({}).sort({ createdAt: -1 }).lean(),
+        AddOnPackageModel.aggregate([
+          {
+            $group: {
+              _id: "$member_id",
+              addons: { $push: { package_id: "$package_id", amount: "$amount" } },
+              addonSum: { $sum: "$amount" }
+            }
           }
-        },
-        {
-          $addFields: {
-            // Calculate total sum of all packages (Primary + Add-ons)
-            total_package_value: {
-              $add: [
-                { $ifNull: ["$package_value", 0] },
-                { $sum: "$addons.amount" }
-              ]
-            },
-            level: { $ifNull: ["$level", 0] }
-          }
-        },
-        {
-          $sort: { createdAt: -1 } // Optional: Keep recent members at top
-        }
+        ])
       ]);
+
+      const addonMap = new Map();
+      for (const g of addonGroups) {
+        if (g._id) addonMap.set(String(g._id), g);
+      }
+
+      const members = rawMembers.map((m) => {
+        const addonInfo = addonMap.get(String(m.Member_id || ""));
+        const addons = addonInfo ? addonInfo.addons : [];
+        const addonSum = addonInfo ? Number(addonInfo.addonSum || 0) : 0;
+        return {
+          ...m,
+          addons,
+          total_package_value: Number(m.package_value || 0) + addonSum,
+          level: m.level ?? 0
+        };
+      });
 
       return res.status(200).json({
         success: true,

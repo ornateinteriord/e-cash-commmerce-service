@@ -33,6 +33,8 @@ const AddOnRequestSchema = new mongoose.Schema({
 }, { timestamps: true, collection: "add_on_request_tbl" });
 
 AddOnRequestSchema.index({ tx_no: 1 });
+AddOnRequestSchema.index({ member_id: 1, status: 1 });
+AddOnRequestSchema.index({ status: 1, createdAt: -1 });
 
 
 module.exports = mongoose.model("AddOnRequest", AddOnRequestSchema);

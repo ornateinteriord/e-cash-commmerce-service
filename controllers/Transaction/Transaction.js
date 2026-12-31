@@ -62,6 +62,32 @@ const getTransactionDetails = async (req, res) => {
           { transaction_type: { $regex: /top\s*up|re-?\s*top\s*up|re-?\s*invest/i } },
           { description: { $regex: /top\s*up|re-?\s*top\s*up|re-?\s*invest|50%\s*re-?topup/i } }
         ];
+      } else if (type.toLowerCase() === "referral") {
+        query.transaction_type = { $regex: /referral/i };
+      } else if (type.toLowerCase() === "level_benefits") {
+        query.$and = [
+          { transaction_type: { $regex: /level income|vendor benefits|level bonus|level benefit/i } },
+          { transaction_type: { $not: /referral|roi|vendor level benefit/i } }
+        ];
+      } else if (type.toLowerCase() === "level_daily_roi") {
+        query.$or = [
+          { transaction_type: { $in: ["Level Daily ROI", "ROI Level Benefit"] } },
+          { transaction_type: { $regex: /vendor level benefit/i } },
+          { description: { $regex: /level daily roi|vendor level benefit/i } },
+          { benefit_type: { $in: ["Level ROI", "Vendor Level Benefits"] } }
+        ];
+      } else if (type.toLowerCase() === "product_level") {
+        query.$and = [
+          {
+            $or: [
+              { transaction_type: { $regex: /product level|order margin/i } },
+              { description: { $regex: /product level|order margin/i } },
+              { pw_credit: { $nin: ["0", "0.00", 0, null, ""] } }
+            ]
+          },
+          { transaction_type: { $not: /withdrawal/i } },
+          { description: { $not: /withdrawal/i } }
+        ];
       } else {
         query.account_type = type;
       }
@@ -78,85 +104,19 @@ const getTransactionDetails = async (req, res) => {
     const todayEnd = new Date(today);
     todayEnd.setHours(23, 59, 59, 999);
 
-    const [transactions, existingRepaymentToday] = await Promise.all([
-      TransactionModel.aggregate([
-        { $match: query },
-        {
-          $addFields: {
-            extracted_related_id: {
-              $cond: {
-                if: { $and: [
-                  { $ne: ["$description", null] },
-                  { $regexMatch: { input: { $ifNull: ["$description", ""] }, regex: /from U\w+/i } }
-                ]},
-                then: {
-                  $trim: { input: { $arrayElemAt: [{ $split: ["$description", "from "] }, 1] } }
-                },
-                else: "$related_member_id"
-              }
-            }
-          }
-        },
-        {
-          $lookup: {
-            from: "vendor_tbl",
-            localField: "extracted_related_id",
-            foreignField: "Member_id",
-            as: "related_member"
-          }
-        },
-        {
-          $lookup: {
-            from: "vendor_tbl",
-            localField: "member_id",
-            foreignField: "Member_id",
-            as: "sponsor_member"
-          }
-        },
-        {
-          $addFields: {
-            Name: {
-              $ifNull: [
-                "$Name",
-                { $arrayElemAt: ["$sponsor_member.Name", 0] },
-                { $arrayElemAt: ["$sponsor_member.name", 0] }
-              ]
-            },
-            member_code: {
-              $ifNull: [
-                "$member_code",
-                { $arrayElemAt: ["$sponsor_member.member_code", 0] },
-                "$member_id"
-              ]
-            },
-            related_member_name: {
-              $ifNull: [
-                "$related_member_name",
-                { $arrayElemAt: ["$related_member.Name", 0] }
-              ]
-            },
-            related_member_code: {
-              $ifNull: [
-                "$related_member_code",
-                { $arrayElemAt: ["$related_member.member_code", 0] }
-              ]
-            },
-            related_member_id: {
-              $ifNull: [
-                "$related_member_id",
-                "$extracted_related_id"
-              ]
-            }
-          }
-        },
-        {
-          $project: {
-            sponsor_member: 0,
-            related_member: 0,
-            extracted_related_id: 0
-          }
-        }
-      ]).allowDiskUse(true),
+    const pageNum = Math.max(1, parseInt(req.query.page, 10) || 0);
+    const limitNum = Math.max(0, parseInt(req.query.limit, 10) || 0);
+    const usePagination = pageNum > 0 && limitNum > 0;
+
+    let txQuery = TransactionModel.find(query)
+      .select("-__v -repayment_context -payment_details -webhook_processed -webhook_processed_at -updatedAt -is_loan_repayment -repayment_status -last_repayment_date")
+      .lean();
+    if (usePagination) {
+      txQuery = txQuery.sort({ createdAt: -1 }).skip((pageNum - 1) * limitNum).limit(limitNum);
+    }
+
+    const [transactions, existingRepaymentToday, totalCount] = await Promise.all([
+      txQuery,
       TransactionModel.findOne({
         member_id: loggedInMemberId,
         transaction_type: 'Loan Repayment',
@@ -164,7 +124,8 @@ const getTransactionDetails = async (req, res) => {
           $gte: todayStart,
           $lte: todayEnd
         }
-      }).select("_id").lean()
+      }).select("_id").lean(),
+      usePagination ? TransactionModel.countDocuments(query) : Promise.resolve(0)
     ]);
 
     if (!transactions.length) {
@@ -183,15 +144,17 @@ const getTransactionDetails = async (req, res) => {
     const currentDayName = dayNames[dayOfWeek];
     const enabledDays = "Saturday";
 
-    // Sort in Node.js to avoid MongoDB 32 MB in-memory sort limit (especially on Atlas M0)
-    transactions.sort((a, b) => {
-      const ca = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      const cb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-      if (cb !== ca) return cb - ca;
-      const da = a.transaction_date ? new Date(a.transaction_date).getTime() : 0;
-      const db = b.transaction_date ? new Date(b.transaction_date).getTime() : 0;
-      return db - da;
-    });
+    // Sort in Node.js when unpaginated to avoid MongoDB 32 MB in-memory sort limit
+    if (!usePagination) {
+      transactions.sort((a, b) => {
+        const ca = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const cb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (cb !== ca) return cb - ca;
+        const da = a.transaction_date ? new Date(a.transaction_date).getTime() : 0;
+        const db = b.transaction_date ? new Date(b.transaction_date).getTime() : 0;
+        return db - da;
+      });
+    }
 
     // Batch-enrich descriptions, vendor codes, and source vendor names
     const sanitizedTransactions = await sanitizeTxList(transactions);
@@ -199,6 +162,14 @@ const getTransactionDetails = async (req, res) => {
     return res.status(200).json({ 
       success: true, 
       data: sanitizedTransactions,
+      ...(usePagination ? {
+        pagination: {
+          total: totalCount,
+          page: pageNum,
+          limit: limitNum,
+          totalPages: Math.ceil(totalCount / limitNum)
+        }
+      } : {}),
       filter: status || 'all',
       repayConfig: {
         isEnabled: isRepayEnabled,

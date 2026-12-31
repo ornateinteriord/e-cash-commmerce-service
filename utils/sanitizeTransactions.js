@@ -13,6 +13,25 @@ const formatPhoneFallback = (val) => {
   return s;
 };
 
+const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const PHONE_REGEX = /\b([6-9]\d{9})\b/g;
+const ID_REGEX = /\b((?:BMS|U)[A-Za-z0-9_-]+)\b/gi;
+const CODE_REGEX = /\b(5\d{5})\b/g;
+const FROM_TOKEN_REGEX = /from\s+(?:vendor|member)?\s*([A-Za-z0-9_-]+)/i;
+const WORD_MEMBER_UPPER = /\bMember\b/g;
+const WORD_MEMBER_LOWER = /\bmember\b/g;
+const PHONE_FALLBACK_REGEX = /\b([6-9]\d{9})\b/g;
+const REF_LVL_REGEX = /\bLevel\s*(\d+)?\s*Referral\s*(?:Bonus|Commission|Income)\b/gi;
+const REF_DIRECT_REGEX = /\b(?:Direct\s*)?Referral\s*(?:Bonus|Commission|Income)\b/gi;
+const ROI_LVL_REGEX = /\bLevel\s*(\d+)?\s*(?:Vendor\s*)?(?:Daily\s*)?ROI\b/gi;
+const ROI_LEVEL_DAILY_REGEX = /\bLevel\s*Daily\s*ROI\b/gi;
+const LVL_BENEFIT_REGEX = /\bLevel\s*(\d+)?\s*(?:Level\s*)?(?:Income|Bonus|Benefits?)\b/gi;
+const LVL_PLAIN_REGEX = /\bLevel\s*(?:Income|Bonus|Benefits?)\b/gi;
+const VENDOR_LVL_REGEX = /Vendor\s+Level\s+Benefits/gi;
+const VENDOR_DUP_BENEFITS_REGEX = /Vendor\s+Vendor\s+Benefits/gi;
+const VENDOR_REPEAT_REGEX = /\bVendor(\s+Vendor)+\b/gi;
+
 /**
  * Batch-enriches transactions with sanitized descriptions and source vendor Name & Code
  * using a single targeted $in query on vendor_tbl (zero N+1 queries).
@@ -26,11 +45,6 @@ const sanitizeTxList = async (txList) => {
   const lookupIds = new Set();
   const lookupCodes = new Set();
   const lookupPhones = new Set();
-
-  const phoneRegex = /\b([6-9]\d{9})\b/g;
-  const idRegex = /\b((?:BMS|U)[A-Za-z0-9_-]+)\b/gi;
-  const codeRegex = /\b(5\d{5})\b/g;
-  const fromTokenRegex = /from\s+(?:vendor|member)?\s*([A-Za-z0-9_-]+)/i;
 
   const collectToken = (token) => {
     if (!token) return;
@@ -56,16 +70,16 @@ const sanitizeTxList = async (txList) => {
     const desc = String(tx.description || "");
     if (desc) {
       let match;
-      while ((match = phoneRegex.exec(desc)) !== null) lookupPhones.add(match[1]);
-      phoneRegex.lastIndex = 0;
+      PHONE_REGEX.lastIndex = 0;
+      while ((match = PHONE_REGEX.exec(desc)) !== null) lookupPhones.add(match[1]);
 
-      while ((match = idRegex.exec(desc)) !== null) lookupIds.add(match[1]);
-      idRegex.lastIndex = 0;
+      ID_REGEX.lastIndex = 0;
+      while ((match = ID_REGEX.exec(desc)) !== null) lookupIds.add(match[1]);
 
-      while ((match = codeRegex.exec(desc)) !== null) lookupCodes.add(match[1]);
-      codeRegex.lastIndex = 0;
+      CODE_REGEX.lastIndex = 0;
+      while ((match = CODE_REGEX.exec(desc)) !== null) lookupCodes.add(match[1]);
 
-      const fromMatch = fromTokenRegex.exec(desc);
+      const fromMatch = FROM_TOKEN_REGEX.exec(desc);
       if (fromMatch && fromMatch[1]) collectToken(fromMatch[1]);
     }
   }
@@ -106,46 +120,49 @@ const sanitizeTxList = async (txList) => {
     }
   }
 
-  const lookupEntries = Object.entries(codeLookup);
+  // Build a single compiled RegExp for O(N) description token replacement instead of O(N * K)
+  const replaceableKeys = Object.keys(codeLookup)
+    .filter((k) => k && codeLookup[k] && k !== codeLookup[k])
+    .sort((a, b) => b.length - a.length);
+  const codeReplaceRegex = replaceableKeys.length > 0
+    ? new RegExp(replaceableKeys.map(escapeRegExp).join("|"), "g")
+    : null;
 
   return txList.map((item) => {
     const tx = item?._doc ? { ...item._doc } : { ...item };
     const rawDesc = String(tx.description || "");
     let desc = rawDesc;
 
-    for (const [key, code] of lookupEntries) {
-      if (desc.includes(key)) {
-        desc = desc.split(key).join(code);
-      }
+    if (desc && codeReplaceRegex) {
+      desc = desc.replace(codeReplaceRegex, (matched) => codeLookup[matched] || matched);
     }
-    desc = desc.replace(/\bMember\b/g, "Vendor").replace(/\bmember\b/g, "vendor");
-    desc = desc.replace(/\b([6-9]\d{9})\b/g, (phone) => formatPhoneFallback(phone));
+    desc = desc.replace(WORD_MEMBER_UPPER, "Vendor").replace(WORD_MEMBER_LOWER, "vendor");
+    desc = desc.replace(PHONE_FALLBACK_REGEX, (phone) => formatPhoneFallback(phone));
 
     // Rename earnings terms directly from server
     desc = desc.replace(
-      /\bLevel\s*(\d+)?\s*Referral\s*(?:Bonus|Commission|Income)\b/gi,
+      REF_LVL_REGEX,
       (_m, lvl) => (lvl ? `Level ${lvl} Referral Benefits` : "Referral Benefits")
     );
-    desc = desc.replace(/\b(?:Direct\s*)?Referral\s*(?:Bonus|Commission|Income)\b/gi, "Referral Benefits");
+    desc = desc.replace(REF_DIRECT_REGEX, "Referral Benefits");
 
     desc = desc.replace(
-      /\bLevel\s*(\d+)?\s*(?:Vendor\s*)?(?:Daily\s*)?ROI\b/gi,
+      ROI_LVL_REGEX,
       (_m, lvl) => (lvl ? `Level ${lvl} Vendor Benefits` : "Vendor Benefits")
     );
-    desc = desc.replace(/\bLevel\s*Daily\s*ROI\b/gi, "Vendor Benefits");
+    desc = desc.replace(ROI_LEVEL_DAILY_REGEX, "Vendor Benefits");
 
     desc = desc.replace(
-      /\bLevel\s*(\d+)?\s*(?:Level\s*)?(?:Income|Bonus|Benefits?)\b/gi,
+      LVL_BENEFIT_REGEX,
       (_m, lvl) => (lvl ? `Level ${lvl} Vendor Benefits` : "Vendor Benefits")
     );
-    desc = desc.replace(/\bLevel\s*(?:Income|Bonus|Benefits?)\b/gi, "Vendor Benefits");
-    desc = desc.replace(/Vendor\s+Level\s+Benefits/gi, "Vendor Benefits");
-    desc = desc.replace(/Vendor\s+Vendor\s+Benefits/gi, "Vendor Benefits");
-    desc = desc.replace(/\bVendor(\s+Vendor)+\b/gi, "Vendor");
-    desc = desc.replace(/\bVendor\s+Vendor\b/gi, "Vendor");
+    desc = desc.replace(LVL_PLAIN_REGEX, "Vendor Benefits");
+    desc = desc.replace(VENDOR_LVL_REGEX, "Vendor Benefits");
+    desc = desc.replace(VENDOR_DUP_BENEFITS_REGEX, "Vendor Benefits");
+    desc = desc.replace(VENDOR_REPEAT_REGEX, "Vendor");
 
     // Resolve source vendor key (related_member_id > from_member_id > sender_id > extracted from description > self member_id)
-    const fromMatch = fromTokenRegex.exec(rawDesc);
+    const fromMatch = FROM_TOKEN_REGEX.exec(rawDesc);
     const extractedFromRaw = fromMatch && fromMatch[1] ? fromMatch[1].trim() : "";
     const rawSourceKey = String(
       tx.related_member_id ||

@@ -103,20 +103,9 @@ const findUplineSponsors = async (memberId, maxLevels = 20, preloadedMember = nu
     }
     visited.add(sponsorActualId);
 
-    // Calculate direct referrals count (array length or direct query fallback)
-    let directCount = 0;
-    if (Array.isArray(sponsor.direct_referrals) && sponsor.direct_referrals.length > 0) {
-      directCount = sponsor.direct_referrals.length;
-    } else {
-      directCount = await MemberModel.countDocuments({
-        $or: [
-          { sponsor_id: sponsor.Member_id },
-          { sponsor_id: sponsor.member_id },
-          { Sponsor_code: sponsor.member_code },
-          { Sponsor_code: sponsor.Member_id }
-        ]
-      });
-    }
+    // Defer direct_referrals countDocuments fallback to a single batch query after the loop
+    const hasArrayCount = Array.isArray(sponsor.direct_referrals) && sponsor.direct_referrals.length > 0;
+    const directCount = hasArrayCount ? sponsor.direct_referrals.length : null;
 
     level++;
     uplineSponsors.push({
@@ -128,12 +117,51 @@ const findUplineSponsors = async (memberId, maxLevels = 20, preloadedMember = nu
       sponsored_member_id: currentMemberId, // The member who triggered this commission
       sponsor_status: sponsor.status,
       sponsor_level: Number(sponsor.level) || 0,
-      direct_referrals_count: directCount
+      direct_referrals_count: directCount ?? 0,
+      _needsDirectCount: !hasArrayCount,
+      _lookupKeys: [sponsor.Member_id, sponsor.member_id, sponsor.member_code].filter(Boolean)
     });
 
     // Reuse already-fetched sponsor for next iteration (avoids redundant findOne)
     currentMember = sponsor;
     currentMemberId = sponsorActualId;
+  }
+
+  // Single batch query for any uplines that didn't have direct_referrals cached on their doc
+  const needCountUplines = uplineSponsors.filter((u) => u._needsDirectCount);
+  if (needCountUplines.length > 0) {
+    const allSponsorKeys = [...new Set(needCountUplines.flatMap((u) => u._lookupKeys))];
+    if (allSponsorKeys.length > 0) {
+      const children = await MemberModel.find({
+        $or: [
+          { sponsor_id: { $in: allSponsorKeys } },
+          { Sponsor_code: { $in: allSponsorKeys } }
+        ]
+      }).select("sponsor_id Sponsor_code").lean();
+
+      const countsByKey = new Map();
+      for (const c of children) {
+        if (c.sponsor_id) countsByKey.set(c.sponsor_id, (countsByKey.get(c.sponsor_id) || 0) + 1);
+        if (c.Sponsor_code && c.Sponsor_code !== c.sponsor_id) {
+          countsByKey.set(c.Sponsor_code, (countsByKey.get(c.Sponsor_code) || 0) + 1);
+        }
+      }
+      for (const u of needCountUplines) {
+        const seen = new Set();
+        let total = 0;
+        for (const k of u._lookupKeys) {
+          if (!seen.has(k)) {
+            seen.add(k);
+            total = Math.max(total, countsByKey.get(k) || 0);
+          }
+        }
+        u.direct_referrals_count = total;
+      }
+    }
+  }
+  for (const u of uplineSponsors) {
+    delete u._needsDirectCount;
+    delete u._lookupKeys;
   }
 
   return uplineSponsors;
