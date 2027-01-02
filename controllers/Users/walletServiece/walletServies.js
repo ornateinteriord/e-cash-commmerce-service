@@ -163,8 +163,8 @@ const getWalletOverview = async (req, res) => {
     const totalExpenses = completedTx.reduce((acc, tx) => acc + (parseFloat(tx.ew_debit) || 0), 0);
 
     const totalWithdrawal = nonLoanTransactions
-      .filter(tx => tx.transaction_type === "Withdrawal" && tx.status === "Completed")
-      .reduce((acc, tx) => acc + (parseFloat(tx.ew_debit) || 0), 0);
+      .filter(tx => (tx.transaction_type || "").toLowerCase().includes("withdrawal") && tx.status === "Completed")
+      .reduce((acc, tx) => acc + (parseFloat(tx.gross_amount) || parseFloat(tx.vw_debit) || parseFloat(tx.ew_debit) || parseFloat(tx.pw_debit) || parseFloat(tx.net_amount) || 0), 0);
 
     const otherDebits = nonLoanTransactions
       .filter(tx => tx.transaction_type !== "Withdrawal" && tx.status === "Completed")
@@ -338,7 +338,7 @@ const getWalletOverview = async (req, res) => {
       )
       .reduce((acc, tx) => acc + (parseFloat(tx.vw_credit) || 0) + (parseFloat(tx.ew_credit) || 0) + (parseFloat(tx.uw_credit) || 0) + (parseFloat(tx.fd_credit) || 0) + (parseFloat(tx.pw_credit) || 0), 0);
 
-    const singleLineIncome = nonLoanTransactions
+    const singleLineIncomeGross = nonLoanTransactions
       .filter(tx =>
         (tx.transaction_type === "Daily Incentive" ||
           tx.transaction_type === "Single Line Income" ||
@@ -349,6 +349,43 @@ const getWalletOverview = async (req, res) => {
         tx.status === "Completed"
       )
       .reduce((acc, tx) => acc + (parseFloat(tx.gross_amount) || parseFloat(tx.net_amount) || ((parseFloat(tx.vw_credit) || 0) + (parseFloat(tx.ew_credit) || 0) + (parseFloat(tx.tw_credit) || 0)) || parseFloat(tx.vw_credit) || parseFloat(tx.ew_credit) || 0), 0);
+
+    // Deduct Vendor / Sale Value withdrawals (Completed + Pending + Processing) from Daily Incentive
+    const vendorWithdrawals = nonLoanTransactions
+      .filter(tx => {
+        const t = (tx.transaction_type || "").toLowerCase();
+        const d = (tx.description || "").toLowerCase();
+        const isVendorWd = (
+          t === "vendor withdrawal" ||
+          (t.includes("withdrawal") && d.includes("vendor")) ||
+          parseFloat(tx.vw_debit || 0) > 0
+        );
+        return isVendorWd && ["Completed", "Pending", "Processing"].includes(tx.status);
+      })
+      .reduce((acc, tx) => acc + (parseFloat(tx.vw_debit) || parseFloat(tx.gross_amount) || 0), 0);
+
+    const singleLineIncome = Math.max(0, singleLineIncomeGross - vendorWithdrawals);
+
+    // Deduct Earning Wallet withdrawals (Completed + Pending + Processing) across Earning Wallet streams
+    const earningWithdrawals = nonLoanTransactions
+      .filter(tx => {
+        const t = (tx.transaction_type || "").toLowerCase();
+        const d = (tx.description || "").toLowerCase();
+        const isEarningWd = (
+          t === "earning withdrawal" ||
+          (t.includes("earning") && t.includes("withdrawal")) ||
+          (d.includes("earning wallet") && t.includes("withdrawal"))
+        );
+        return isEarningWd && ["Completed", "Pending", "Processing"].includes(tx.status);
+      })
+      .reduce((acc, tx) => acc + (parseFloat(tx.ew_debit) || parseFloat(tx.gross_amount) || 0), 0);
+
+    let remainingEarningWd = earningWithdrawals;
+    const netDirectBenefits = Math.max(0, directBenefits - remainingEarningWd);
+    remainingEarningWd = Math.max(0, remainingEarningWd - directBenefits);
+    const netLevelBenefits = Math.max(0, levelBenefits - remainingEarningWd);
+    remainingEarningWd = Math.max(0, remainingEarningWd - levelBenefits);
+    const netRoiLevelBenefits = Math.max(0, roiLevelBenefits - remainingEarningWd);
 
     // Calculate loan amounts separately (for information only)
     const loanTransactions = transactions.filter(tx =>
@@ -384,9 +421,9 @@ const getWalletOverview = async (req, res) => {
     const hasInvestment = limits.hasInvestment;
 
     const totalEarningsAmount = (
-      parseFloat(levelBenefits || 0) +
-      parseFloat(roiLevelBenefits || 0) +
-      parseFloat(directBenefits || 0) +
+      parseFloat(netLevelBenefits || 0) +
+      parseFloat(netRoiLevelBenefits || 0) +
+      parseFloat(netDirectBenefits || 0) +
       parseFloat(repaymentCommission || 0) +
       parseFloat(roiBenefits || 0) +
       parseFloat(singleLineIncome || 0)
@@ -437,13 +474,23 @@ const getWalletOverview = async (req, res) => {
         otherDebits: otherDebits.toFixed(2),
         transactionsCount: nonLoanTransactions.length,
         availableForWithdrawal: Math.max(0, availableBalance).toFixed(2),
-        levelBenefits: levelBenefits.toFixed(2),
+        levelBenefits: netLevelBenefits.toFixed(2),
         roiBenefits: roiBenefits.toFixed(2),
-        roiLevelBenefits: roiLevelBenefits.toFixed(2),
-        levelDailyRoi: roiLevelBenefits.toFixed(2),
-        directBenefits: directBenefits.toFixed(2),
+        roiLevelBenefits: netRoiLevelBenefits.toFixed(2),
+        levelDailyRoi: netRoiLevelBenefits.toFixed(2),
+        directBenefits: netDirectBenefits.toFixed(2),
         repaymentCommission: repaymentCommission.toFixed(2),
         singleLineIncome: singleLineIncome.toFixed(2),
+        grossSingleLineIncome: singleLineIncomeGross.toFixed(2),
+        vendorWithdrawals: vendorWithdrawals.toFixed(2),
+        earningWithdrawals: earningWithdrawals.toFixed(2),
+        productLevelWithdrawals: productLevelWithdrawals.toFixed(2),
+        grossDirectBenefits: directBenefits.toFixed(2),
+        grossLevelBenefits: levelBenefits.toFixed(2),
+        grossRoiLevelBenefits: roiLevelBenefits.toFixed(2),
+        directBenefitsWithdrawn: Math.max(0, directBenefits - netDirectBenefits).toFixed(2),
+        levelBenefitsWithdrawn: Math.max(0, levelBenefits - netLevelBenefits).toFixed(2),
+        roiLevelBenefitsWithdrawn: Math.max(0, roiLevelBenefits - netRoiLevelBenefits).toFixed(2),
 
         singleLevelIncomeByPackage: singleLevelIncomeByPackage,
         totalAddonAmount: totalAddonAmount.toFixed(2),
